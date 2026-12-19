@@ -725,6 +725,7 @@ label:focus-within:has(> .sr-only:focus-visible) {
 .model-hero-tag { position: absolute; left: 10px; top: 10px; background: rgba(14, 15, 17, 0.82); height: 24px; font-size: 12px; }
 .credit-link { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; display: inline-flex; align-items: center; min-height: 24px; }
 .credit-link:hover { color: var(--text); }
+.official-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-weight: 600; color: var(--primary, #d32f2f); border: 1px solid currentColor; font-size: 0.85em; vertical-align: middle; }
 .bike-text .bike-style { margin-bottom: 6px; }
 .side-chips { gap: 6px; padding: 0 2px; }
 .side-chips .chip { min-height: 32px; padding: 0 10px; font-size: 12px; }

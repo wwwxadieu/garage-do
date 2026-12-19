@@ -154,9 +154,9 @@ export function normTitle(t: string): string {
 
 // ---------------------------------------------------------------- matching
 
-const words = (s: string) => fold(s).split(/[^a-z0-9]+/).filter(Boolean);
+export const words = (s: string) => fold(s).split(/[^a-z0-9]+/).filter(Boolean);
 /** Numbers that identify a model (150 in "CB150R", 03 in "MT-03"); years are ignored. */
-const numbers = (s: string) =>
+export const numbers = (s: string) =>
   new Set(
     (fold(s).match(/\d+/g) ?? [])
       .map(Number)
@@ -168,7 +168,7 @@ const numbers = (s: string) =>
  * (word-aligned, so "blade" is not found in "fireblade"); -1 if none. Returns the index
  * AFTER the phrase via `end` when given.
  */
-function phraseAt(tWords: string[], slug: string, end?: { at: number }): number {
+export function phraseAt(tWords: string[], slug: string, end?: { at: number }): number {
   for (let i = 0; i < tWords.length; i++) {
     let acc = '';
     for (let j = i; j < tWords.length && acc.length < slug.length; j++) {
@@ -182,8 +182,8 @@ function phraseAt(tWords: string[], slug: string, end?: { at: number }): number 
   return -1;
 }
 
-const isListOrDisambiguation = (title: string) => /disambiguation|^list of|^lists of/.test(fold(title));
-const hasBrand = (title: string, brand: string) => {
+export const isListOrDisambiguation = (title: string) => /disambiguation|^list of|^lists of/.test(fold(title));
+export const hasBrand = (title: string, brand: string) => {
   const tSlug = slugKey(title);
   return brandAliases(brand).some((a) => tSlug.includes(a));
 };

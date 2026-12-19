@@ -170,3 +170,61 @@ Server-only change (added 2026-12-19): more catalog models get a photo, and the 
 3. **Rate limiting** (Wikimedia API etiquette): one request at a time for the whole server, ≥ 1000 ms between requests, `maxlag=5`, `User-Agent` and `Api-User-Agent` = `GarageDo/1.1 (https://github.com/wwwxadieu/garage-do)` (replaces the UA in v1.1 item 2). HTTP 429/503, any API `error` body (`maxlag`, `ratelimited`, `cirrussearch-too-busy-error`, …), other non-2xx answers and network errors pause **all** lookups: for `Retry-After` seconds (or HTTP date) when sent, otherwise 1 → 2 → 4 → … → 30 min (reset after a success). Such errors are never recorded as "no image"; the models stay queued and are retried after the pause (replaces v1.1 item 3's 30 min / 3 failures / 15 min rule). Exception: clearly permanent API errors (`badvalue`, `paramvalidation`, `toomanyvalues`, …) are logged once per code and the model is skipped (in memory, not recorded) until the next recheck period.
 4. **Background coverage**: at boot and after every catalog refresh the server queues **every** model still due (not only seed models): seed models first, then Honda/Yamaha/Suzuki/Kawasaki/Piaggio/SYM, then the rest. Models returned by `GET /catalog/models` that are due are looked up first (priority). Progress is stored per model (`image_checked_at`), so a restart does not repeat finished models; a model with no image is re-checked after 7 days. Once per database and lookup version (`catalog_meta` key `image_algo`, now `v1.3.1`), misses recorded by the v1.1 lookup are cleared so they get the new passes.
 5. **Volume**: ≈ 1 batch request per 10 models + 1–2 Commons requests and up to 2 search requests per model not found by the batch pass; for ~1,400 models about 2,000–3,000 requests, i.e. roughly 45–75 min at the polite rate (longer if Wikimedia asks to slow down).
+
+## v1.4 — Official manufacturer images (added 2026-12-19)
+Model photos come from the brand's official site where possible; Wikimedia (v1.3) stays the fallback. Server + small web change; no field renamed or removed.
+
+### API
+- Model (GET /catalog/models) gains `imageKind`: `"official"` | `"wikimedia"` | `null` (no image).
+- Official images: `imageUrl` = image on the brand's own CDN (https, host allow-listed per brand, hotlinked — clients must load it with `referrerPolicy="no-referrer"`, as web already does), `imageCredit` = e.g. `"Honda Việt Nam · ảnh chính hãng"`, `"Yamaha Motor Việt Nam · ảnh chính hãng"`, `"Ducati · ảnh chính hãng"` (show as-is), `imageSourceUrl` = the official product page.
+- GET /catalog/status gains `officialImageCount`.
+- So v1.3's "`imageUrl` is always on *.wikimedia.org" holds only when `imageKind = "wikimedia"`.
+
+### Sources (researched 2026-12-19)
+| Brand | Source | Result |
+|---|---|---|
+| Honda | listing https://www.honda.com.vn/xe-may/san-pham → product page → 360° frame on cdn.honda.com.vn (¾ view `1.png` if a HEAD shows it exists, else `0.png`) | works (robots allows all) |
+| Yamaha | https://yamaha-motor.com.vn/product-sitemap.xml → product page `og:image` (yamaha-motor.com.vn/wp/wp-content/uploads) | works |
+| Ducati | https://www.ducati.com/ww/en/sitemap-ww-en.xml (`/ww/en/bikes/<family>/<model>`) → `og:image` on images.ctfassets.net (`?w=640`) | works (no /vn/ site; worldwide pages) |
+| Suzuki | suzuki.com.vn | 403 to non-browser clients → skipped |
+| Piaggio / Vespa | vespa.com/vn_VI | refuses non-browser fetches → skipped |
+| SYM, Kawasaki | sym.com.vn, kawasaki-motors.vn | robots.txt unreachable → skipped |
+| Royal Enfield, KTM, BMW Motorrad, Triumph, Harley-Davidson | — | not verified (JS-heavy / unreachable in research) → skipped |
+Config: `OFFICIAL_SOURCES` in `server/src/catalog/official.ts` (sitemap or listing URL, include pattern, title source, allowed image hosts, image pick rule).
+
+### Behaviour
+1. **Crawl** (per brand, ≈ every 30 days, `catalog_meta` key `official_crawl:<brand>`): product list → each product page → title (listing text or first `<h1>`) + image → table `official_products` (migration 004). robots.txt honoured (token `GarageDo`, else `*`; 4xx robots = allowed, 5xx/unreachable = skip). One request at a time per host, ≥ 2 s apart, User-Agent `GarageDo/1.1 (https://github.com/wwwxadieu/garage-do)`, 10 s timeout, 5 MB page cap, no off-site redirects. HTTP 403/429/503 (and network errors) pause that host (Retry-After, else 15 min doubling up to 24 h) and abort that brand's crawl — the previous index is kept. Each host has its own queue: Wikimedia lookups and other brands are never blocked.
+2. **Matching** (local, no network; at boot, after every refresh and after every crawl): a model gets an official image when a product title (brand prepended) passes the v1.3 matcher AND contains every model word AND starts with the model (`Winner X` ≠ "WINNER R", `Blade` ≠ "Air Blade 160/125", `Rebel 300` ≠ "Rebel 500"). Several matches → fewest extra words (edition words like "phiên bản tiêu chuẩn" and years ignored), then site order (`Wave Alpha` → "Wave Alpha 110").
+3. **Priority**: official overrides an existing Wikimedia image (every model of a configured brand is re-matched after each crawl, so Wikimedia images get upgraded); the Wikimedia queue never overwrites an official image (`image_kind = 'official'` guard). If a later crawl no longer lists the product, the official image is kept.
+4. **Hotlink check**: sample images from all three CDNs load directly without Referer (verified in a browser 2026-12-19). Note: Honda's 360° frames are large PNGs (≈ 2363×1575); Yamaha og:image ≈ 1024 px; Ducati resized to 640 px by its CDN.
+
+### Web
+- AddBikePage: for `imageKind = "official"` the caption shows a small **Chính hãng** badge and `Ảnh: <imageCredit>` linking to `imageSourceUrl`; Wikimedia captions unchanged.
+
+## v1.5 — Compressed catalog images (added 2026-12-19)
+Heavy originals (e.g. Honda 360° PNGs ≈ 2363×1575, several MB) are served as small WebP copies.
+
+### GET /catalog/models/:id/image?w=320|640|960[&v=…]
+- **Public** (no token — `<img>` cannot send one), rate-limited 600 requests / min / IP.
+- `w` ∈ {320, 640, 960}, default 640; anything else → 400 `validation`. Unknown/malformed id, model without image, or a stored URL whose host is no longer allowed for its kind → 404 `not_found`. `v` is a cache-busting version; it only decides the Cache-Control header (see below).
+- There is **no URL parameter**: the server uses the model's stored `imageUrl`, re-validates it (https; official → that brand's allowed hosts incl. its CDN params; Wikimedia → upload/thumb.wikimedia.org), downloads it through the polite client of its source (official per-host queue ≥ 2 s; Wikimedia 1 req/s chain; fails fast while that source is paused), max 15 MB, max 50 megapixels, then `sharp`: auto-rotate, fit inside `w` (never upscaled), WebP quality 72, metadata stripped.
+- 200: `Content-Type: image/webp`, `ETag`, `Cache-Control: public, max-age=2592000, immutable` only when `v=` equals the version of the model's current image (otherwise `public, max-age=300`), `Cross-Origin-Resource-Policy: cross-origin`; `If-None-Match` → 304. At most 2 fetch+resize jobs run at once; with > 64 pending jobs → 503 `unavailable` (`Retry-After: 30`, `no-store`).
+- 502 `image_unavailable` when the original cannot be fetched/decoded (remembered 10 min, `Retry-After: 600`, `Cache-Control: no-store`), or when a cold resize takes > 20 s (the job continues and is cached).
+- Cache: table `image_cache` (migration 005) keyed by model+width, valid only while `source_url` = current `imageUrl`; LRU eviction by `last_used_at` above 300 MB total. Concurrent requests for the same key share one job; all widths share one original download. After a model gets an image (Wikimedia or official) the 320 + 640 variants are pre-made in the background, one model at a time.
+
+### Fields
+- Model gains `imageApiUrl` (String?) = `/catalog/models/<id>/image?v=<sha1(imageUrl)[0..10]>` (relative to the API base; append `&w=…`); `null` without image. The version changes whenever `imageUrl` changes, so the long browser cache is safe.
+- Bike gains `modelImageApiUrl` (same, for the linked model).
+- `imageUrl` / `modelImageUrl` stay the original external URL (fallback); `imageCredit` / `imageSourceUrl` still name the original source.
+
+### Web
+- Catalog list, AddBike hero and Garage cards load `imageApiUrl` with `srcset` 320w/640w/960w + `sizes`, `loading="lazy"`, `decoding="async"`, `width`/`height`, `referrerPolicy="no-referrer"`; on error they fall back to the original external URL, then to the line icon. Credit, "Chính hãng" badge and source link unchanged.
+
+### Measured (sharp 0.35.6, libvips 8.18.8)
+| Input 2363×1575 | Original | 320 w | 640 w | 960 w |
+|---|---|---|---|---|
+| Product-shot-like PNG (flat background, gradients, light noise) | 7,207,644 B | 8,364 B | 34,378 B | 94,064 B |
+| Worst case: PNG full of per-pixel noise (test fixture) | 9,742,244 B | 5,768 B | 12,584 B | 21,368 B |
+
+### Deploy
+- `sharp` ^0.35.6 is a regular dependency (prebuilt `@img/sharp-linux-x64` + libvips for glibc, Node ≥ 20.9); `npm ci && npm run build` verified on linux x64 glibc / Node 22.

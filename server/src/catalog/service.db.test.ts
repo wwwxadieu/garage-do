@@ -105,7 +105,7 @@ test('catalog v1.1: seed styles, reclassify NHTSA names, image queue fills/marks
     const ids = await sql<{ id: string; name: string }[]>`
       SELECT m.id, m.name FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
       WHERE (b.name = 'Yamaha' AND m.name = 'MT-03') OR (b.name = 'Honda' AND m.name = 'Vision')`;
-    await sql`UPDATE catalog_models SET image_url = NULL, image_checked_at = NULL WHERE id IN ${sql(ids.map((r) => r.id))}`;
+    await sql`UPDATE catalog_models SET image_url = NULL, image_kind = NULL, image_checked_at = NULL WHERE id IN ${sql(ids.map((r) => r.id))}`;
     imgSvc.images.enqueue(ids.map((r) => r.id));
     await imgSvc.images.idle();
     const rows = await sql<{ id: string; name: string; image_url: string | null; image_credit: string | null; image_source_url: string | null; image_checked_at: Date | null }[]>`
@@ -133,6 +133,66 @@ test('catalog v1.1: seed styles, reclassify NHTSA names, image queue fills/marks
     assert.ok((await imgSvc.images.enqueueDue('all')) >= 1);
     imgSvc.images.stop();
     await sql`DELETE FROM catalog_models WHERE name LIKE ${'%' + stamp}`;
+  } finally {
+    await sql.end();
+  }
+});
+
+test('catalog v1.4: official crawl → index → models get official images, Wikimedia never overwrites', { skip: !url && 'TEST_DATABASE_URL not set' }, async () => {
+  const { OfficialImages, OFFICIAL_SOURCES } = await import('./official.js');
+  const sql = createSql(url!);
+  try {
+    await migrate(sql);
+    const silent = { info: () => {}, warn: () => {} };
+    const svc = new CatalogService(sql, silent, { live: false, images: false });
+    await svc.refresh();
+    await sql`DELETE FROM catalog_meta WHERE key LIKE 'official_crawl:%'`;
+    const yamaha = OFFICIAL_SOURCES.find((s) => s.brand === 'Yamaha')!;
+    const page = (h1: string, img: string) =>
+      `<html><head><meta property="og:image" content="${img}"></head><body><h1>${h1}</h1></body></html>`;
+    const fetch = async (u: string) => {
+      const body = u.endsWith('robots.txt')
+        ? 'User-agent: *\nDisallow:'
+        : u.endsWith('product-sitemap.xml')
+          ? '<urlset><url><loc>https://yamaha-motor.com.vn/xe/mt-03-2025-brgb/</loc></url><url><loc>https://yamaha-motor.com.vn/xe/exciter-150-x/</loc></url></urlset>'
+          : u.includes('mt-03')
+            ? page('MT-03 2025', 'https://yamaha-motor.com.vn/wp/wp-content/uploads/mt03.png')
+            : page('Exciter 150 Phiên bản Giới hạn', 'https://yamaha-motor.com.vn/wp/wp-content/uploads/ex150.png');
+      return { ok: true, status: 200, url: u, headers: { get: () => null }, text: async () => body };
+    };
+    const ids = await sql<{ id: string; name: string }[]>`
+      SELECT m.id, m.name FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
+      WHERE b.slug = 'yamaha' AND m.name IN ('MT-03', 'Exciter 150', 'Sirius')`;
+    const id = (n: string) => ids.find((r) => r.name === n)!.id;
+    // MT-03 already has a Wikimedia image → must be upgraded.
+    await sql`UPDATE catalog_models SET image_url = 'https://thumb.wikimedia.org/x.jpg', image_kind = 'wikimedia',
+      image_credit = 'Wikipedia / Wikimedia Commons', image_checked_at = now() WHERE id = ${id('MT-03')}`;
+    const off = new OfficialImages(sql, silent, { enabled: true, fetch, sources: [yamaha], spacingMs: 0 });
+    await off.crawlDue();
+    const rows = await sql<{ name: string; image_url: string | null; image_kind: string | null; image_credit: string | null; image_source_url: string | null }[]>`
+      SELECT name, image_url, image_kind, image_credit, image_source_url FROM catalog_models WHERE id IN ${sql(ids.map((r) => r.id))}`;
+    const by = Object.fromEntries(rows.map((r) => [r.name, r]));
+    assert.equal(by['MT-03'].image_kind, 'official');
+    assert.equal(by['MT-03'].image_url, 'https://yamaha-motor.com.vn/wp/wp-content/uploads/mt03.png');
+    assert.equal(by['MT-03'].image_credit, 'Yamaha Motor Việt Nam · ảnh chính hãng');
+    assert.equal(by['MT-03'].image_source_url, 'https://yamaha-motor.com.vn/xe/mt-03-2025-brgb/');
+    assert.equal(by['Exciter 150'].image_kind, 'official');
+    assert.notEqual(by['Sirius'].image_kind, 'official');
+    // Index stored, recrawl not due for 30 days.
+    const [{ n }] = await sql<{ n: number }[]>`SELECT count(*) AS n FROM official_products WHERE brand = 'yamaha'`;
+    assert.equal(n, 2);
+    let calls = 0;
+    await new OfficialImages(sql, silent, { enabled: true, fetch: async (u) => (calls++, fetch(u)), sources: [yamaha], spacingMs: 0 }).crawlDue();
+    assert.equal(calls, 0);
+    // Wikimedia save guard: an official image is never overwritten.
+    await sql`UPDATE catalog_models SET image_url = 'https://thumb.wikimedia.org/y.jpg', image_kind = 'wikimedia'
+      WHERE id = ${id('MT-03')} AND image_kind IS DISTINCT FROM 'official'`;
+    const [mt] = await sql<{ image_kind: string }[]>`SELECT image_kind FROM catalog_models WHERE id = ${id('MT-03')}`;
+    assert.equal(mt.image_kind, 'official');
+    const st = await svc.status();
+    assert.ok(st.officialImageCount >= 2);
+    await sql`DELETE FROM official_products WHERE brand = 'yamaha'`;
+    await sql`DELETE FROM catalog_meta WHERE key LIKE 'official_crawl:%'`;
   } finally {
     await sql.end();
   }

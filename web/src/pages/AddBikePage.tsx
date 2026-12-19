@@ -209,7 +209,9 @@ export default function AddBikePage() {
                 <span className="model-thumb">
                   <ExtImage
                     src={m.imageUrl}
+                    apiSrc={m.imageApiUrl}
                     alt={`${m.brandName} ${m.name}`}
+                    sizes="96px"
                     fallback={<IconBike size={24} />}
                   />
                 </span>
@@ -236,7 +238,9 @@ export default function AddBikePage() {
                 <ExtImage
                   key={selected.id}
                   src={selected.imageUrl}
+                  apiSrc={selected.imageApiUrl}
                   alt={`${selected.brandName} ${selected.name}`}
+                  sizes="(max-width: 600px) 100vw, 560px"
                   eager
                   fallback={<BikeArtBig />}
                 />
@@ -244,14 +248,29 @@ export default function AddBikePage() {
               </div>
               {selected.imageUrl && (
                 <figcaption className="muted xsmall">
-                  {selected.imageSourceUrl ? (
-                    <a href={selected.imageSourceUrl} target="_blank" rel="noopener noreferrer" className="credit-link">
-                      Ảnh: Wikipedia / Wikimedia Commons
-                    </a>
+                  {selected.imageKind === 'official' ? (
+                    <>
+                      <span className="official-badge">Chính hãng</span>{' '}
+                      {selected.imageSourceUrl ? (
+                        <a href={selected.imageSourceUrl} target="_blank" rel="noopener noreferrer" className="credit-link">
+                          Ảnh: {selected.imageCredit ?? 'trang chính hãng'}
+                        </a>
+                      ) : (
+                        `Ảnh: ${selected.imageCredit ?? 'trang chính hãng'}`
+                      )}
+                    </>
                   ) : (
-                    'Ảnh: Wikipedia / Wikimedia Commons'
+                    <>
+                      {selected.imageSourceUrl ? (
+                        <a href={selected.imageSourceUrl} target="_blank" rel="noopener noreferrer" className="credit-link">
+                          Ảnh: Wikipedia / Wikimedia Commons
+                        </a>
+                      ) : (
+                        'Ảnh: Wikipedia / Wikimedia Commons'
+                      )}
+                      {licenseOf(selected.imageCredit) && <span> · {licenseOf(selected.imageCredit)}</span>}
+                    </>
                   )}
-                  {licenseOf(selected.imageCredit) && <span> · {licenseOf(selected.imageCredit)}</span>}
                 </figcaption>
               )}
             </figure>

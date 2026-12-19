@@ -10,7 +10,7 @@ import { ApiError, errorBody, unauthorized } from './errors.js';
 import type { CatalogService } from './catalog/service.js';
 import { authRoutes } from './routes/auth.js';
 import { meRoutes } from './routes/me.js';
-import { catalogRoutes } from './routes/catalog.js';
+import { catalogImageRoutes, catalogRoutes } from './routes/catalog.js';
 import { bikeRoutes } from './routes/bikes.js';
 import { noteRoutes } from './routes/notes.js';
 import { partRoutes } from './routes/parts.js';
@@ -105,6 +105,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (!deps.isReady()) throw new ApiError(503, 'unavailable', 'Máy chủ đang khởi động, thử lại sau');
     });
     await pub.register(authRoutes, { sql });
+    // v1.5: catalog images are public (loaded by <img>, which cannot send the token); rate-limited.
+    await pub.register(catalogImageRoutes, { catalog: deps.catalog });
   });
 
   // ---------- authenticated ----------

@@ -157,7 +157,14 @@ export default function GaragePage() {
                       {b.coverPhotoId ? (
                         <AuthImage id={b.coverPhotoId} alt="" className="bike-img" />
                       ) : (
-                        <ExtImage src={b.modelImageUrl} alt={bikeLabel(b)} className="bike-img" fallback={<BikeArt />} />
+                        <ExtImage
+                          src={b.modelImageUrl}
+                          apiSrc={b.modelImageApiUrl}
+                          alt={bikeLabel(b)}
+                          className="bike-img"
+                          sizes="(max-width: 600px) 50vw, 320px"
+                          fallback={<BikeArt />}
+                        />
                       )}
                     </div>
                     <div className="bike-text">

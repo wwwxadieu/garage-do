@@ -6,6 +6,7 @@ export type ErrorCode =
   | 'too_large'
   | 'rate_limited'
   | 'unavailable'
+  | 'image_unavailable'
   | 'internal';
 
 export class ApiError extends Error {

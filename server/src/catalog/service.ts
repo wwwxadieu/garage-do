@@ -4,6 +4,8 @@ import { SEED_BRANDS } from './seed.js';
 import { fetchMakeModels, mapLimit, type FetchFn, type FetchLog } from './nhtsa.js';
 import { classifyStyle } from './style.js';
 import { ImageQueue } from './image-queue.js';
+import { OfficialImages, type HttpFetch } from './official.js';
+import { ImageThumbs, type SourceFetch } from './thumbs.js';
 
 export const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MANUAL_REFRESH_MIN_GAP_MS = 10 * 60 * 1000;
@@ -18,6 +20,8 @@ export interface CatalogStatus {
   imageCount: number;
   /** v1.3: models whose image lookup is done (found or not found). */
   imageChecked: number;
+  /** v1.4: models whose image comes from the manufacturer's site. */
+  officialImageCount: number;
 }
 
 /** Dedupe key for a model inside a brand: ignores case, diacritics, punctuation and a leading brand word. */
@@ -36,6 +40,10 @@ export class CatalogService {
   private timer: NodeJS.Timeout | null = null;
   /** Background Wikipedia image lookups (API.md v1.1). */
   readonly images: ImageQueue;
+  /** v1.4: official manufacturer images (crawled ≈ monthly, matched locally). */
+  readonly official: OfficialImages;
+  /** v1.5: resized WebP copies served by GET /catalog/models/:id/image. */
+  readonly thumbs: ImageThumbs;
 
   constructor(
     private sql: Sql,
@@ -48,26 +56,63 @@ export class CatalogService {
       imageFetchFn?: FetchFn;
       imageSpacingMs?: number;
       imageBackoffBaseMs?: number;
+      /** Official-site crawling; default = image lookups enabled. */
+      official?: boolean;
+      officialFetch?: HttpFetch;
+      officialSpacingMs?: number;
+      /** v1.5: override how originals are downloaded (tests); default = the polite clients. */
+      thumbFetch?: SourceFetch;
+      /** v1.5: pre-make 320/640 variants in the background (default = image lookups enabled). */
+      thumbWarm?: boolean;
     } = { live: true },
   ) {
+    const warm = (ids: string[]) => {
+      if (opts.thumbWarm ?? opts.images ?? opts.live) this.thumbs.warm(ids);
+    };
     this.images = new ImageQueue(sql, log, {
+      onFound: (id) => warm([id]),
       enabled: opts.images ?? opts.live,
       fetchFn: opts.imageFetchFn,
       spacingMs: opts.imageSpacingMs,
       backoffBaseMs: opts.imageBackoffBaseMs,
     });
+    this.official = new OfficialImages(sql, log, {
+      enabled: opts.official ?? opts.images ?? opts.live,
+      fetch: opts.officialFetch,
+      spacingMs: opts.officialSpacingMs,
+      onApplied: warm,
+    });
+    this.thumbs = new ImageThumbs(sql, log, { fetchSource: opts.thumbFetch ?? this.fetchOriginal });
   }
+
+  /**
+   * Original image bytes through the polite client of its source. Fails fast while that source is
+   * paused (rate limit / block) instead of making an HTTP request wait for minutes.
+   */
+  private fetchOriginal: SourceFetch = async (url, kind, maxBytes) => {
+    if (kind === 'official') {
+      const host = this.official.client(new URL(url).origin);
+      if (host.pausedUntil > Date.now()) throw new Error('source host paused');
+      const r = await host.request(url, 'BYTES', maxBytes);
+      if (!r.ok || !r.bytes) throw new Error(`HTTP ${r.status}`);
+      if (r.contentType && !/^image\//i.test(r.contentType)) throw new Error(`not an image (${r.contentType})`);
+      return r.bytes;
+    }
+    if (this.images.client.paused) throw new Error('Wikimedia paused');
+    return this.images.client.getBytes(url, maxBytes);
+  };
 
   async status(): Promise<CatalogStatus> {
     const [meta] = await this.sql<{ updated_at: string | null; source: string | null }[]>`
       SELECT
         (SELECT value FROM catalog_meta WHERE key = 'updated_at') AS updated_at,
         (SELECT value FROM catalog_meta WHERE key = 'source') AS source`;
-    const [counts] = await this.sql<{ brands: number; models: number; images: number; checked: number }[]>`
+    const [counts] = await this.sql<{ brands: number; models: number; images: number; checked: number; official: number }[]>`
       SELECT (SELECT count(*) FROM catalog_brands) AS brands,
              (SELECT count(*) FROM catalog_models) AS models,
              (SELECT count(*) FROM catalog_models WHERE image_url IS NOT NULL) AS images,
-             (SELECT count(*) FROM catalog_models WHERE image_checked_at IS NOT NULL) AS checked`;
+             (SELECT count(*) FROM catalog_models WHERE image_checked_at IS NOT NULL) AS checked,
+             (SELECT count(*) FROM catalog_models WHERE image_kind = 'official') AS official`;
     return {
       updatedAt: meta?.updated_at ?? null,
       source: meta?.source ?? 'seed',
@@ -75,6 +120,7 @@ export class CatalogService {
       modelCount: counts.models,
       imageCount: Number(counts.images),
       imageChecked: Number(counts.checked),
+      officialImageCount: Number(counts.official),
     };
   }
 
@@ -160,6 +206,13 @@ export class CatalogService {
 
   /** Background sweep over every model still due (seed → popular brands → rest). */
   private queueImages(): void {
+    // Official images first (local matching against the stored index), then crawl due brands.
+    if (this.official.enabled) {
+      void this.official
+        .applyAll()
+        .then(() => this.official.start())
+        .catch((e) => this.log.warn(`[official] could not apply: ${String(e)}`));
+    }
     void this.images
       .enqueueDue('all')
       .catch((e) => this.log.warn(`[images] could not queue lookups: ${String(e)}`));
@@ -261,6 +314,8 @@ export class CatalogService {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.images.stop();
+    this.official.stop();
+    this.thumbs.stop();
   }
 
   /**

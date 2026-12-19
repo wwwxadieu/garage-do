@@ -11,6 +11,9 @@ export type FetchFn = (url: string, init: { signal: AbortSignal; headers: Record
   /** Response headers (native fetch has them; used for Retry-After). */
   headers?: { get(name: string): string | null };
   json(): Promise<unknown>;
+  /** v1.5 image bytes (native fetch has both). */
+  arrayBuffer?(): Promise<ArrayBuffer>;
+  body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } } | null;
 }>;
 
 export const NHTSA_TIMEOUT_MS = 10_000;

@@ -11,6 +11,7 @@
  * - transient failures throw TransientImageError — callers must never record them as "no image".
  */
 import type { FetchFn, FetchLog } from './nhtsa.js';
+import { readCappedBytes } from './http-util.js';
 
 export const IMAGE_USER_AGENT = 'GarageDo/1.1 (https://github.com/wwwxadieu/garage-do)';
 export const IMAGE_TIMEOUT_MS = 8_000;
@@ -114,6 +115,43 @@ export class WikimediaClient {
     const p = this.chain.then(() => this.send(url));
     this.chain = p.catch(() => undefined);
     return p;
+  }
+
+  /**
+   * v1.5: GET image bytes (upload/thumb.wikimedia.org) through the same serial, spaced chain.
+   * 404/403/410 → TransientImageError without pause (that file only); 429/5xx/network → global pause.
+   */
+  getBytes(url: string, maxBytes: number): Promise<Buffer> {
+    const p = this.chain.then(() => this.sendBytes(url, maxBytes));
+    this.chain = p.catch(() => undefined);
+    return p;
+  }
+
+  private async sendBytes(url: string, maxBytes: number): Promise<Buffer> {
+    const wait = Math.max(this.nextAt, this.pausedUntil) - this.clock.now();
+    if (wait > 0) await this.clock.sleep(wait);
+    this.requests++;
+    let res: Awaited<ReturnType<FetchFn>>;
+    try {
+      res = await this.fetchFn(url, {
+        signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS * 3),
+        headers: { accept: 'image/*', 'user-agent': IMAGE_USER_AGENT, 'api-user-agent': IMAGE_USER_AGENT },
+      });
+    } catch (e) {
+      this.nextAt = this.clock.now() + this.spacingMs;
+      throw this.fail(`image fetch: ${(e as Error).message}`, null);
+    }
+    this.nextAt = this.clock.now() + this.spacingMs;
+    if (!res.ok) {
+      const retryAfter = parseRetryAfter(res.headers?.get('retry-after'), this.clock.now());
+      if (res.status === 429 || res.status >= 500) throw this.fail(`image HTTP ${res.status}`, retryAfter);
+      throw new TransientImageError(`image HTTP ${res.status}`);
+    }
+    if (Number(res.headers?.get('content-length') ?? 0) > maxBytes) throw new TransientImageError('image too large');
+    const { bytes, over } = await readCappedBytes(res, maxBytes);
+    if (over) throw new TransientImageError('image too large');
+    this.strikes = 0;
+    return bytes;
   }
 
   private async send(url: string): Promise<unknown> {

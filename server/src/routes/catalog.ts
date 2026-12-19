@@ -5,6 +5,8 @@ import type { CatalogService } from '../catalog/service.js';
 import { IMAGE_RECHECK_DAYS } from '../catalog/image-queue.js';
 import { STYLES, STYLE_LABELS, type Style } from '../catalog/style.js';
 import { escapeLike, fold } from '../text.js';
+import { ApiError } from '../errors.js';
+import { ThumbError, imageApiPath, parseWidth } from '../catalog/thumbs.js';
 import { isUuid, parse, styleEnum } from '../validate.js';
 
 const ModelsQuery = z.object({
@@ -25,6 +27,7 @@ interface ModelRow {
   image_url: string | null;
   image_credit: string | null;
   image_source_url: string | null;
+  image_kind: string | null;
   image_due: boolean;
 }
 
@@ -54,7 +57,7 @@ export const catalogRoutes: FastifyPluginAsync<{ sql: Sql; catalog: CatalogServi
     const style = query.style ?? null;
     const rows = await sql<ModelRow[]>`
       SELECT m.id, m.brand_id, b.name AS brand_name, m.name, m.type, m.years, m.cc, m.style,
-             m.image_url, m.image_credit, m.image_source_url,
+             m.image_url, m.image_credit, m.image_source_url, m.image_kind,
              (m.image_checked_at IS NULL
               OR (m.image_url IS NULL AND m.image_checked_at < now() - make_interval(days => ${IMAGE_RECHECK_DAYS}))) AS image_due
       FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
@@ -78,6 +81,8 @@ export const catalogRoutes: FastifyPluginAsync<{ sql: Sql; catalog: CatalogServi
       imageUrl: r.image_url,
       imageCredit: r.image_credit,
       imageSourceUrl: r.image_source_url,
+      imageKind: r.image_kind,
+      imageApiUrl: imageApiPath(r.id, r.image_url),
     }));
   });
 
@@ -85,4 +90,48 @@ export const catalogRoutes: FastifyPluginAsync<{ sql: Sql; catalog: CatalogServi
     const { status } = await catalog.manualRefresh();
     return status;
   });
+};
+
+/** How long a request waits for a resize before answering 502 (the job keeps running and is cached). */
+const THUMB_WAIT_MS = 20_000;
+
+/**
+ * v1.5 — GET /catalog/models/:id/image?w=320|640|960[&v=…]  (public: <img> cannot send a token).
+ * Serves a WebP made from the model's own stored image; there is no URL parameter.
+ */
+export const catalogImageRoutes: FastifyPluginAsync<{ catalog: CatalogService }> = async (app, { catalog }) => {
+  app.get<{ Params: { id: string }; Querystring: { w?: string; v?: string } }>(
+    '/catalog/models/:id/image',
+    { config: { rateLimit: { max: 600, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const width = parseWidth(req.query.w);
+      if (!width) throw new ApiError(400, 'validation', 'Chiều rộng ảnh chỉ được là 320, 640 hoặc 960');
+      if (!isUuid(req.params.id)) throw new ApiError(404, 'not_found', 'Không tìm thấy mẫu xe');
+      let thumb;
+      try {
+        let timer: NodeJS.Timeout | undefined;
+        const timeout = new Promise<never>((_, rej) => {
+          timer = setTimeout(() => rej(new ThumbError(502, 'image_unavailable', 'Ảnh đang được chuẩn bị, thử lại sau')), THUMB_WAIT_MS);
+          timer.unref();
+        });
+        thumb = await Promise.race([catalog.thumbs.get(req.params.id, width), timeout]).finally(() => clearTimeout(timer));
+      } catch (e) {
+        if (e instanceof ThumbError) {
+          if (e.status === 502) reply.header('Cache-Control', 'no-store').header('Retry-After', '600');
+          if (e.status === 503) reply.header('Cache-Control', 'no-store').header('Retry-After', '30');
+          throw new ApiError(e.status, e.code as 'not_found' | 'image_unavailable' | 'unavailable', e.message);
+        }
+        throw e;
+      }
+      reply
+        .header('Content-Type', 'image/webp')
+        .header('ETag', thumb.etag)
+        // Immutable only for the URL of the current image version; stale/missing `v=` → short cache.
+        .header('Cache-Control', req.query.v === thumb.version ? 'public, max-age=2592000, immutable' : 'public, max-age=300')
+        .header('Cross-Origin-Resource-Policy', 'cross-origin')
+        .header('X-Content-Type-Options', 'nosniff');
+      if (req.headers['if-none-match'] === thumb.etag) return reply.status(304).send();
+      return reply.send(thumb.bytes);
+    },
+  );
 };

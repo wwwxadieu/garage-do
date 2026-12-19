@@ -1,5 +1,6 @@
 /** DB row → API JSON (field names exactly as in API.md). */
 import { maxFine } from '../legal/rules.js';
+import { imageApiPath } from '../catalog/thumbs.js';
 
 const iso = (d: Date | string | null | undefined) => (d == null ? null : new Date(d).toISOString());
 
@@ -42,6 +43,7 @@ export const toBike = (r: BikeRow) => ({
   coverPhotoId: r.cover_photo_id,
   style: r.style ?? 'other',
   modelImageUrl: r.model_image_url ?? null,
+  modelImageApiUrl: imageApiPath(r.model_id, r.model_image_url),
   noteCount: Number(r.note_count ?? 0),
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),

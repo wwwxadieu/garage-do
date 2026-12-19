@@ -50,6 +50,10 @@ export interface BikeModel {
   imageUrl: string | null;
   imageCredit: string | null;
   imageSourceUrl: string | null;
+  /** v1.4: 'official' = manufacturer's site, 'wikimedia', or null (no image). */
+  imageKind?: 'official' | 'wikimedia' | null;
+  /** v1.5: "/catalog/models/:id/image?v=…" — append &w=320|640|960 (compressed WebP). */
+  imageApiUrl?: string | null;
 }
 
 export interface Bike {
@@ -63,6 +67,8 @@ export interface Bike {
   coverPhotoId: string | null;
   style: BikeStyle;
   modelImageUrl: string | null;
+  /** v1.5: compressed WebP of the model image (append &w=…). */
+  modelImageApiUrl?: string | null;
   noteCount: number;
   createdAt: string;
   updatedAt: string;

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { STYLES, styleLabel } from '../lib/format';
 import type { BikeStyle } from '../lib/types';
+import { API_BASE } from '../lib/api';
 import { Modal } from './ui';
 
 export interface StyleOption {
@@ -45,30 +46,52 @@ export function StyleTag({ style, className = '' }: { style: string | null | und
   return <span className={`style-tag ${className}`}>{styleLabel(style)}</span>;
 }
 
-/** External (Wikimedia) image: no auth headers, no referrer, lazy, falls back on null/error. */
+/** v1.5 widths served by GET /catalog/models/:id/image. */
+const THUMB_WIDTHS = [320, 640, 960] as const;
+
+/**
+ * Catalog image. Prefers the server's compressed WebP (`apiSrc` = "/catalog/models/:id/image?v=…",
+ * srcset 320/640/960); if that fails, falls back to the original external URL (`src`), then to
+ * `fallback`. No auth headers, no referrer, lazy + async decoding, fixed aspect box (no layout shift).
+ */
 export function ExtImage({
-  src, alt, className, fallback, eager,
+  src, apiSrc, alt, className, fallback, eager, sizes = '(max-width: 600px) 100vw, 480px', width = 640, height = 427,
 }: {
   src: string | null | undefined;
+  apiSrc?: string | null;
   alt: string;
   className?: string;
   fallback: ReactNode;
   eager?: boolean;
+  sizes?: string;
+  width?: number;
+  height?: number;
 }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
-  if (!src || failed) return <>{fallback}</>;
-  return (
-    <img
-      src={src}
-      alt={alt}
-      className={className}
-      loading={eager ? 'eager' : 'lazy'}
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-    />
-  );
+  const [stage, setStage] = useState<'api' | 'external' | 'failed'>(apiSrc ? 'api' : 'external');
+  useEffect(() => setStage(apiSrc ? 'api' : 'external'), [src, apiSrc]);
+  const common = {
+    alt,
+    className,
+    width,
+    height,
+    loading: eager ? ('eager' as const) : ('lazy' as const),
+    decoding: 'async' as const,
+    referrerPolicy: 'no-referrer' as const,
+  };
+  if (stage === 'api' && apiSrc) {
+    const at = (w: number) => `${API_BASE}${apiSrc}&w=${w}`;
+    return (
+      <img
+        {...common}
+        src={at(640)}
+        srcSet={THUMB_WIDTHS.map((w) => `${at(w)} ${w}w`).join(', ')}
+        sizes={sizes}
+        onError={() => setStage(src ? 'external' : 'failed')}
+      />
+    );
+  }
+  if (!src || stage === 'failed') return <>{fallback}</>;
+  return <img {...common} src={src} onError={() => setStage('failed')} />;
 }
 
 /** Small dialog to change a bike's style. */
