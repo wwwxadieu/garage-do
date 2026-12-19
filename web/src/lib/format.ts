@@ -114,7 +114,7 @@ export const STYLES: { key: BikeStyle; label: string }[] = [
 
 export const STYLE_LABEL = Object.fromEntries(STYLES.map((s) => [s.key, s.label])) as Record<BikeStyle, string>;
 
-export const styleLabel = (k: string | null | undefined) => STYLE_LABEL[(k ?? 'other') as BikeStyle] ?? 'Khác';
+export const styleLabel = (k: string | null | undefined) => STYLE_LABEL[styleOf(k)];
 
 /** Normalises an unknown/missing style (older server) to 'other'. */
-export const styleOf = (k: string | null | undefined): BikeStyle => (k && k in STYLE_LABEL ? (k as BikeStyle) : 'other');
+export const styleOf = (k: string | null | undefined): BikeStyle => (k && Object.prototype.hasOwnProperty.call(STYLE_LABEL, k) ? (k as BikeStyle) : 'other');

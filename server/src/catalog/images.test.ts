@@ -100,7 +100,7 @@ test('findModelImage: phrase query first, loose query as fallback, UA header, er
   assert.equal(img?.imageSourceUrl, 'https://en.wikipedia.org/wiki/Honda_Air_Blade');
   assert.equal(calls.length, 2);
   assert.equal(calls[0].headers['user-agent'], IMAGE_USER_AGENT);
-  assert.equal(IMAGE_USER_AGENT, 'GarageDo/1.1 (contact.vndrift@gmail.com)');
+  assert.equal(IMAGE_USER_AGENT, 'GarageDo/1.1 (https://github.com/wwwxadieu/garage-do)');
 
   const none = await findModelImage('Honda', 'Vision', async () => ({ ok: true, status: 200, json: async () => UNRELATED }));
   assert.equal(none, null);

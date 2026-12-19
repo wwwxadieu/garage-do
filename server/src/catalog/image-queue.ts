@@ -62,6 +62,7 @@ export class ImageQueue {
     if (!this.enabled) return;
     const now = Date.now();
     if (now < this.pausedUntil) return;
+    for (const [k, t] of this.retryAfter) if (t <= now) this.retryAfter.delete(k);
     for (const id of ids) {
       if (this.queued.has(id) || (this.retryAfter.get(id) ?? 0) > now) continue;
       if (this.pending.length >= MAX_QUEUE) break;
@@ -157,6 +158,7 @@ export class ImageQueue {
       return;
     }
     this.failures = 0;
+    this.retryAfter.delete(id);
     if (img) {
       this.stats.found++;
       await this.sql`

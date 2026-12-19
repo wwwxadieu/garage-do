@@ -6,7 +6,7 @@
 import { fold, slugKey } from '../text.js';
 import type { FetchFn } from './nhtsa.js';
 
-export const IMAGE_USER_AGENT = 'GarageDo/1.1 (contact.vndrift@gmail.com)';
+export const IMAGE_USER_AGENT = 'GarageDo/1.1 (https://github.com/wwwxadieu/garage-do)';
 export const IMAGE_TIMEOUT_MS = 8_000;
 export const IMAGE_CREDIT = 'Wikipedia / Wikimedia Commons';
 const UPLOAD_PREFIX = 'https://upload.wikimedia.org/';
@@ -128,7 +128,7 @@ export function pickImage(body: unknown, brand: string, model: string): ModelIma
     // Skip logos/diagrams (usually SVG) — we want a photo of the bike.
     const file = typeof p.pageimage === 'string' ? p.pageimage : src;
     if (/\.svg(\b|$)|logo/i.test(file)) continue;
-    const page = typeof p.fullurl === 'string' && p.fullurl.startsWith('https://')
+    const page = typeof p.fullurl === 'string' && p.fullurl.startsWith('https://en.wikipedia.org/')
       ? p.fullurl
       : `https://en.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, '_'))}`;
     return { imageUrl: src, imageCredit: IMAGE_CREDIT, imageSourceUrl: page };
