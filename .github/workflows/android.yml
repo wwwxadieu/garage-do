@@ -1,0 +1,66 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --stacktrace -PapiBaseUrl=${{ vars.API_BASE_URL || 'https://api-production-69f30041.up.railway.app/' }}
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/GarageDo-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: garage-do-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Move latest-debug tag to this commit
+        working-directory: .
+        run: |
+          git tag -f latest-debug "${GITHUB_SHA}"
+          git push -f origin refs/tags/latest-debug
+
+      - name: Publish release latest-debug
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-debug
+          name: Garage Độ — bản debug mới nhất
+          body: |
+            APK debug tự động build từ commit ${{ github.sha }}.
+            Cài: tải GarageDo-debug.apk về điện thoại Android → mở → cho phép "Cài ứng dụng không rõ nguồn gốc".
+          prerelease: true
+          make_latest: false
+          files: android/app/build/outputs/apk/debug/GarageDo-debug.apk
+          fail_on_unmatched_files: true

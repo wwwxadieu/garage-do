@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Gauge arc (270 degrees) -->
+    <path
+        android:pathData="M39.86,68.14 A20,20 0 1,1 68.14,68.14"
+        android:strokeWidth="5"
+        android:strokeColor="#FF6B1A"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Ticks -->
+    <path
+        android:pathData="M54,38 L54,42 M38,54 L42,54 M66,54 L70,54 M42.7,42.7 L45.5,45.5 M65.3,42.7 L62.5,45.5"
+        android:strokeWidth="2.5"
+        android:strokeColor="#F2F3F5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Needle -->
+    <path
+        android:pathData="M54,54 L64.5,43.5"
+        android:strokeWidth="4"
+        android:strokeColor="#FF6B1A"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Hub -->
+    <path
+        android:pathData="M54,54 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0"
+        android:fillColor="#F2F3F5" />
+</vector>

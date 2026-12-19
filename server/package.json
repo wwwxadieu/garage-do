@@ -1,0 +1,33 @@
+{
+  "name": "garage-do-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Garage Độ API server",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "test": "tsc -p tsconfig.json && node --test \"dist/**/*.test.js\"",
+    "smoke": "bash scripts/smoke.sh"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@fastify/jwt": "^10.2.9",
+    "@fastify/multipart": "^10.1.10",
+    "@fastify/rate-limit": "^11.3.0",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^22.20.8",
+    "bcryptjs": "^2.4.3",
+    "fastify": "^5.12.10",
+    "postgres": "^4.3.0",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16"
+  }
+}

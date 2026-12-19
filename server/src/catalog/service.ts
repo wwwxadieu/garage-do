@@ -1,0 +1,189 @@
+import type { Sql } from '../db.js';
+import { fold, slugKey } from '../text.js';
+import { SEED_BRANDS } from './seed.js';
+import { fetchMakeModels, mapLimit, type FetchFn, type FetchLog } from './nhtsa.js';
+
+export const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const MANUAL_REFRESH_MIN_GAP_MS = 10 * 60 * 1000;
+const FETCH_CONCURRENCY = 3;
+
+export interface CatalogStatus {
+  updatedAt: string | null;
+  source: string;
+  brandCount: number;
+  modelCount: number;
+}
+
+/** Dedupe key for a model inside a brand: ignores case, diacritics, punctuation and a leading brand word. */
+export function modelKey(brandName: string, modelName: string): string {
+  const folded = fold(modelName);
+  const prefixes = [fold(brandName), ...fold(brandName).split(' '), 'vespa'];
+  for (const p of prefixes) {
+    if (p && folded.startsWith(p + ' ') && folded.length > p.length + 1) return slugKey(folded.slice(p.length + 1));
+  }
+  return slugKey(folded);
+}
+
+export class CatalogService {
+  private inflight: Promise<CatalogStatus> | null = null;
+  private lastManual = 0;
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(
+    private sql: Sql,
+    private log: FetchLog,
+    private opts: { live: boolean; fetchFn?: FetchFn } = { live: true },
+  ) {}
+
+  async status(): Promise<CatalogStatus> {
+    const [meta] = await this.sql<{ updated_at: string | null; source: string | null }[]>`
+      SELECT
+        (SELECT value FROM catalog_meta WHERE key = 'updated_at') AS updated_at,
+        (SELECT value FROM catalog_meta WHERE key = 'source') AS source`;
+    const [counts] = await this.sql<{ brands: number; models: number }[]>`
+      SELECT (SELECT count(*) FROM catalog_brands) AS brands, (SELECT count(*) FROM catalog_models) AS models`;
+    return {
+      updatedAt: meta?.updated_at ?? null,
+      source: meta?.source ?? 'seed',
+      brandCount: counts.brands,
+      modelCount: counts.models,
+    };
+  }
+
+  /** Upsert the curated seed. Idempotent; safe at every boot. */
+  async loadSeed(): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      for (const [bi, brand] of SEED_BRANDS.entries()) {
+        const [row] = await tx<{ id: string }[]>`
+          INSERT INTO catalog_brands (name, slug, rank, source)
+          VALUES (${brand.name}, ${slugKey(brand.name)}, ${bi + 1}, 'seed')
+          ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, rank = EXCLUDED.rank, updated_at = now()
+          RETURNING id`;
+        const rows = brand.models.map((md, mi) => ({
+          brand_id: row.id,
+          name: md.name,
+          slug: modelKey(brand.name, md.name),
+          search: fold(`${brand.name} ${md.name}`),
+          type: md.type,
+          years: md.years,
+          cc: md.cc,
+          rank: mi + 1,
+          source: 'seed',
+        }));
+        await tx`
+          INSERT INTO catalog_models ${tx(rows)}
+          ON CONFLICT (brand_id, slug) DO UPDATE SET
+            name = EXCLUDED.name, search = EXCLUDED.search, type = EXCLUDED.type, years = EXCLUDED.years,
+            cc = EXCLUDED.cc, rank = EXCLUDED.rank, source = 'seed', updated_at = now()`;
+      }
+    });
+  }
+
+  /** Seed + live NHTSA merge. Never throws because of the network. */
+  refresh(): Promise<CatalogStatus> {
+    if (!this.inflight) {
+      this.inflight = this.doRefresh().finally(() => {
+        this.inflight = null;
+      });
+    }
+    return this.inflight;
+  }
+
+  get refreshing(): boolean {
+    return this.inflight !== null;
+  }
+
+  private async doRefresh(): Promise<CatalogStatus> {
+    await this.loadSeed();
+    let added = 0;
+    let okMakes = 0;
+    if (this.opts.live) {
+      const brands = await this.sql<{ id: string; name: string }[]>`SELECT id, name FROM catalog_brands`;
+      const byName = new Map(brands.map((b) => [b.name, b.id]));
+      const jobs = SEED_BRANDS.flatMap((b) => b.nhtsaMakes.map((make) => ({ brand: b.name, make })));
+      const results = await mapLimit(jobs, FETCH_CONCURRENCY, (j) => fetchMakeModels(j.make, this.opts.fetchFn));
+      for (const [i, r] of results.entries()) {
+        const job = jobs[i];
+        if (r.status === 'rejected') {
+          const err = r.reason as Error & { cause?: { code?: string; message?: string } };
+          const reason = err instanceof Error
+            ? `${err.name}: ${err.message}${err.cause ? ` (${err.cause.code ?? err.cause.message})` : ''}`
+            : String(err);
+          this.log.warn(`[catalog] NHTSA fetch failed for "${job.make}": ${reason}`);
+          continue;
+        }
+        okMakes++;
+        const brandId = byName.get(job.brand);
+        if (!brandId) continue;
+        const seen = new Set<string>();
+        const rows = [];
+        for (const name of r.value) {
+          const slug = modelKey(job.brand, name);
+          if (!slug || seen.has(slug)) continue;
+          seen.add(slug);
+          rows.push({
+            brand_id: brandId,
+            name,
+            slug,
+            search: fold(`${job.brand} ${name}`),
+            rank: 1000,
+            source: 'nhtsa',
+          });
+        }
+        if (rows.length) {
+          // ON CONFLICT DO NOTHING keeps seed metadata (type/years/cc) for models we already know.
+          for (let k = 0; k < rows.length; k += 500) {
+            const res = await this.sql`
+              INSERT INTO catalog_models ${this.sql(rows.slice(k, k + 500))}
+              ON CONFLICT (brand_id, slug) DO NOTHING`;
+            added += res.count;
+          }
+        }
+      }
+      this.log.info(`[catalog] NHTSA: ${okMakes}/${jobs.length} makes fetched, ${added} new models`);
+    }
+    const source = okMakes > 0 ? 'seed+nhtsa' : 'seed';
+    const now = new Date().toISOString();
+    await this.sql`
+      INSERT INTO catalog_meta (key, value) VALUES ('updated_at', ${now}), ('source', ${source})
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+    return this.status();
+  }
+
+  /** At boot: always ensure the seed; full refresh if never done or older than 24h. Then every 24h. */
+  async start(): Promise<void> {
+    const st = await this.status();
+    const stale = !st.updatedAt || Date.now() - Date.parse(st.updatedAt) > REFRESH_INTERVAL_MS;
+    if (stale) {
+      // Seed synchronously so the catalog is usable right away; network part runs in background.
+      await this.loadSeed();
+      void this.refresh().catch((e) => this.log.warn(`[catalog] refresh failed: ${String(e)}`));
+    } else {
+      await this.loadSeed();
+    }
+    this.timer = setInterval(() => {
+      void this.refresh().catch((e) => this.log.warn(`[catalog] scheduled refresh failed: ${String(e)}`));
+    }, REFRESH_INTERVAL_MS);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  /**
+   * POST /catalog/refresh: at most once per 10 minutes per server.
+   * Waits up to `waitMs` for the refresh, then returns whatever status is current.
+   */
+  async manualRefresh(waitMs = 20_000): Promise<{ status: CatalogStatus; started: boolean }> {
+    const now = Date.now();
+    if (now - this.lastManual < MANUAL_REFRESH_MIN_GAP_MS) {
+      return { status: await this.status(), started: false };
+    }
+    this.lastManual = now;
+    const p = this.refresh();
+    const timeout = new Promise<null>((r) => setTimeout(() => r(null), waitMs).unref());
+    const done = await Promise.race([p.catch(() => null), timeout]);
+    return { status: done ?? (await this.status()), started: true };
+  }
+}
