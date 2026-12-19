@@ -6,7 +6,9 @@
  *   any other non-2xx answer and network errors pause ALL requests:
  *   `Retry-After` (seconds or HTTP date) when the server sends it, otherwise exponential
  *   backoff 1 → 2 → 4 … → 30 min; a success resets the backoff;
- * - any other API `error` body (e.g. cirrussearch-too-busy-error) pauses the same way, except
+ * - search-backend errors (cirrussearch-too-busy-error, …) pause ONLY search requests
+ *   (SearchBusyError, own backoff); searches are ≥ 3 s apart;
+ * - any other API `error` body pauses the same way as HTTP errors, except
  *   clearly permanent codes (badvalue, paramvalidation…) → PermanentImageError, logged once;
  * - transient failures throw TransientImageError — callers must never record them as "no image".
  */
@@ -33,6 +35,35 @@ export class TransientImageError extends Error {
     super(message);
     this.name = 'TransientImageError';
   }
+}
+
+/**
+ * v1.5.1: the search backend (CirrusSearch) is busy. Only search requests are paused; title
+ * lookups keep running. Never a miss.
+ */
+export class SearchBusyError extends TransientImageError {
+  constructor(message: string, pauseMs: number) {
+    super(message, pauseMs);
+    this.name = 'SearchBusyError';
+  }
+}
+
+/** ≥ 3 s between two search requests (generator=search / list=search). */
+export const SEARCH_SPACING_MS = 3_000;
+
+/** Is this API URL a full-text search (Wikipedia or Commons)? */
+export function isSearchUrl(url: string): boolean {
+  try {
+    const p = new URL(url).searchParams;
+    return p.get('generator') === 'search' || (p.get('list') ?? '').split('|').includes('search');
+  } catch {
+    return false;
+  }
+}
+
+/** API error codes that concern only the search backend (cirrussearch-too-busy-error, …). */
+export function isSearchOnlyError(code: string): boolean {
+  return /^(cirrussearch|search-|srsearch|gsrsearch)/i.test(code);
 }
 
 /**
@@ -110,6 +141,21 @@ export class WikimediaClient {
     return this.clock.now() < this.pausedUntil;
   }
 
+  /** v1.5.1 search-only pause (does not stop title lookups). */
+  searchPausedUntil = 0;
+  private searchNextAt = 0;
+  private searchStrikes = 0;
+  private searchBusySince: number | null = null;
+
+  get searchPaused(): boolean {
+    return this.clock.now() < this.searchPausedUntil;
+  }
+
+  /** How long search has been failing as busy without a success in between (0 if not). */
+  get searchBusyForMs(): number {
+    return this.searchBusySince == null ? 0 : this.clock.now() - this.searchBusySince;
+  }
+
   /** GET a JSON API URL through the global serial, spaced, back-off-aware chain. */
   getJson(url: string): Promise<unknown> {
     const p = this.chain.then(() => this.send(url));
@@ -155,9 +201,15 @@ export class WikimediaClient {
   }
 
   private async send(url: string): Promise<unknown> {
-    const wait = Math.max(this.nextAt, this.pausedUntil) - this.clock.now();
+    const search = isSearchUrl(url);
+    // A paused search never waits in the shared chain (that would block title lookups): fail at once.
+    if (search && this.searchPaused) {
+      throw new SearchBusyError('search paused', this.searchPausedUntil - this.clock.now());
+    }
+    const wait = Math.max(this.nextAt, this.pausedUntil, search ? this.searchNextAt : 0) - this.clock.now();
     if (wait > 0) await this.clock.sleep(wait);
     this.requests++;
+    if (search) this.searchNextAt = this.clock.now() + SEARCH_SPACING_MS;
     let res: Awaited<ReturnType<FetchFn>>;
     try {
       res = await this.fetchFn(url, {
@@ -185,6 +237,8 @@ export class WikimediaClient {
     if (apiErr && typeof apiErr === 'object') {
       const code = String(apiErr.code ?? 'unknown');
       if (code === 'maxlag') throw this.fail('maxlag', retryAfter ?? MAXLAG_DEFAULT_MS);
+      // Only a search request can be told "search busy"; on a title lookup it pauses globally (no requeue spin).
+      if (search && isSearchOnlyError(code)) throw this.searchFail(code, retryAfter);
       if (isPermanentApiError(code)) {
         if (!this.loggedCodes.has(code)) {
           this.loggedCodes.add(code);
@@ -196,7 +250,25 @@ export class WikimediaClient {
       throw this.fail(code, retryAfter);
     }
     this.strikes = 0;
+    if (search) {
+      this.searchStrikes = 0;
+      this.searchBusySince = null;
+    }
     return body;
+  }
+
+  /** Pause searches only (own backoff 1 → 2 → 4 … → 30 min, or Retry-After). */
+  private searchFail(reason: string, retryAfterMs: number | null): SearchBusyError {
+    this.searchStrikes++;
+    const now = this.clock.now();
+    this.searchBusySince ??= now;
+    const pauseMs = retryAfterMs ?? Math.min(this.backoffBaseMs * 2 ** Math.min(this.searchStrikes - 1, 20), this.backoffMaxMs);
+    this.searchPausedUntil = Math.max(this.searchPausedUntil, now + Math.max(pauseMs, SEARCH_SPACING_MS));
+    const mins = Math.round(pauseMs / 60_000);
+    this.opts.log?.info(
+      `[images] Wikimedia search busy (${reason}); pausing searches for ${mins >= 1 ? `${mins} min` : `${Math.round(pauseMs / 1000)} s`} — title lookups continue`,
+    );
+    return new SearchBusyError(reason, pauseMs);
   }
 
   /** Pause all requests; returns the error to throw. */

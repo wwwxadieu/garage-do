@@ -21,7 +21,7 @@ import {
   type ModelRef,
 } from './images.js';
 import { BATCH, CIRRUS_BUSY, COMMONS_FUTURE, COMMONS_HTML_LICENCE, COMMONS_WAVE, AIR_BLADE, EMPTY, UNRELATED } from './images.fixtures.js';
-import { parseRetryAfter, PermanentImageError, TransientImageError, WikimediaClient, type Clock } from './wikimedia.js';
+import { parseRetryAfter, PermanentImageError, SearchBusyError, TransientImageError, WikimediaClient, type Clock } from './wikimedia.js';
 import { ImageQueue } from './image-queue.js';
 import type { Sql } from '../db.js';
 import type { FetchFn } from './nhtsa.js';
@@ -161,7 +161,7 @@ test('commonsSearchUrl + phrases', () => {
     generator: 'search',
     gsrnamespace: '6',
     gsrsearch: '"Honda Wave Alpha" filetype:bitmap',
-    gsrlimit: '5',
+    gsrlimit: '3',
     prop: 'imageinfo',
     iiprop: 'url|extmetadata|mime',
     iiextmetadatafilter: 'LicenseShortName',
@@ -387,7 +387,7 @@ test('ImageQueue: batch → Commons → search pipeline, misses recorded only af
   // 1 batch request; Wave Alpha: 1 Commons; Lead: 1 Commons + 2 searches.
   assert.deepEqual(log.map((l) => l.kind), ['batch', 'commons', 'commons', 'search', 'search']);
   for (let i = 1; i < log.length; i++) assert.ok(log[i].t - log[i - 1].t >= 1000, `gap ${log[i].t - log[i - 1].t}`);
-  assert.deepEqual(qu.stats, { found: 3, missing: 1, errors: 0 });
+  assert.deepEqual(qu.stats, { found: 3, missing: 1, errors: 0, searchBusy: 0 });
   assert.equal(qu.size, 0);
 });
 
@@ -479,7 +479,7 @@ test('Commons: pages sorted by index; brandless file accepted only when distinct
   assert.equal(pickCommonsImage({ query: { pages: [{ title: 'File:Lead engine.jpg', index: 1 }] } }, 'Honda', 'Lead'), null);
 });
 
-test('WikimediaClient: busy search error pauses (transient); permanent API errors do not, logged once', async () => {
+test('WikimediaClient: busy search pauses SEARCH only (transient); permanent API errors do not, logged once', async () => {
   const clock = fakeClock();
   const warns: string[] = [];
   let body: unknown = CIRRUS_BUSY;
@@ -488,12 +488,22 @@ test('WikimediaClient: busy search error pauses (transient); permanent API error
     log: { info: () => {}, warn: (m) => warns.push(m) },
     fetchFn: async () => respond({ body }),
   });
-  await assert.rejects(c.getJson('u'), (e: unknown) => e instanceof TransientImageError && e.pauseMs === 60_000);
-  assert.ok(c.paused);
+  const searchUrl = 'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=x';
+  await assert.rejects(c.getJson(searchUrl), (e: unknown) => e instanceof SearchBusyError && e.pauseMs === 60_000);
+  assert.ok(!c.paused);
+  assert.ok(c.searchPaused);
+  // A paused search fails at once without a request; title lookups are not held back.
+  const before = c.requests;
+  await assert.rejects(c.getJson(searchUrl), (e: unknown) => e instanceof SearchBusyError);
+  assert.equal(c.requests, before);
   body = { error: { code: 'badvalue', info: 'Unrecognized value for parameter "prop"' } };
   await assert.rejects(c.getJson('u'), (e: unknown) => e instanceof PermanentImageError);
   await assert.rejects(c.getJson('u'), (e: unknown) => e instanceof PermanentImageError);
   assert.equal(warns.filter((w) => w.includes('badvalue')).length, 1);
+  // A "search busy" code on a non-search (title) request is not search-only: global pause, no spin.
+  const g = new WikimediaClient({ clock: fakeClock(), log: { info: () => {}, warn: () => {} }, fetchFn: async () => respond({ body: CIRRUS_BUSY }) });
+  await assert.rejects(g.getJson('u'), (e: unknown) => !(e instanceof SearchBusyError));
+  assert.ok(g.paused);
 });
 
 test('ImageQueue: busy Commons search is retried, never recorded as a miss', async () => {
@@ -530,4 +540,100 @@ test('QC: word-aligned model match, variant conflicts, brand-less file must star
   assert.ok(!brandlessFileMatches('Back to the Future 125', 'Honda', 'Future 125'));
   assert.ok(brandlessFileMatches('2019 Vision 110 in Hanoi', 'Honda', 'Vision'));
   assert.ok(brandlessFileMatches('Future 125 FI', 'Honda', 'Future 125'));
+});
+
+// ------------------------------------------------------------------ v1.5.1 search-only pause
+
+test('WikimediaClient: search busy → searches fail fast without a request, title lookups keep going, ≥ 3 s between searches', async () => {
+  const clock = fakeClock();
+  const sent: { t: number; search: boolean }[] = [];
+  let busy = true;
+  const c = new WikimediaClient({
+    clock,
+    fetchFn: async (u) => {
+      const search = new URL(u).searchParams.get('generator') === 'search';
+      sent.push({ t: clock.now(), search });
+      return respond({ body: search && busy ? CIRRUS_BUSY : { query: {} } });
+    },
+  });
+  const search = commonsSearchUrl('Honda Future');
+  const titles = batchTitlesUrl(['Honda Future']);
+  await assert.rejects(c.getJson(search), SearchBusyError);
+  const t0 = clock.now();
+  await c.getJson(titles); // not delayed by the 1-min search pause
+  assert.ok(clock.now() - t0 < 5_000);
+  await assert.rejects(c.getJson(search), (e: unknown) => e instanceof SearchBusyError && /paused/.test(String(e)));
+  assert.equal(sent.length, 2); // the paused search was never sent
+  clock.t = c.searchPausedUntil + 1;
+  busy = false;
+  await c.getJson(search);
+  await c.getJson(search);
+  const s = sent.filter((x) => x.search);
+  assert.ok(s[s.length - 1].t - s[s.length - 2].t >= 3_000);
+  assert.equal(c.searchBusyForMs, 0); // reset by a successful search
+});
+
+test('ImageQueue: search busy does not block batch titles; parked models retried later; no miss while busy', async () => {
+  const clock = fakeClock();
+  const { sql, updates } = fakeSql({
+    fu: { name: 'Future', brand: 'Honda', style: 'underbone' },
+    mt: { name: 'MT-03', brand: 'Yamaha', style: 'naked' },
+  });
+  let busyUntil = clock.now() + 10 * 60_000; // search busy for 10 minutes
+  const log: { t: number; kind: string }[] = [];
+  let qu!: ImageQueue;
+  const fetchFn: FetchFn = async (u) => {
+    const url = new URL(u);
+    const kind = url.host.startsWith('commons') ? 'commons' : url.searchParams.has('titles') ? 'batch' : 'search';
+    log.push({ t: clock.now(), kind });
+    clock.t += 100;
+    if (kind === 'batch') return respond({ body: BATCH });
+    if (clock.now() < busyUntil) {
+      // While search is busy a page view asks for MT-03: it must be served by the batch pass now.
+      if (!log.some((l) => l.kind === 'enqueued')) {
+        log.push({ t: clock.now(), kind: 'enqueued' });
+        qu.enqueue(['mt'], { priority: true });
+      }
+      return respond({ body: CIRRUS_BUSY });
+    }
+    return respond({ body: kind === 'commons' ? COMMONS_FUTURE : EMPTY });
+  };
+  qu = new ImageQueue(sql, silent, { enabled: true, fetchFn, clock });
+  qu.enqueue(['fu']);
+  await qu.idle();
+  const firstBusy = log.find((l) => l.kind === 'commons')!.t;
+  const mtBatch = log.filter((l) => l.kind === 'batch')[1];
+  assert.ok(mtBatch.t < busyUntil, 'MT-03 title lookup ran while search was paused');
+  assert.equal(updates[0].id, 'mt'); // MT-03 saved first, while Future was parked
+  assert.match(String(updates[0].url), /Yamaha_MT-03/);
+  const fu = updates.find((u) => u.id === 'fu')!;
+  assert.equal(fu.credit, 'Wikimedia Commons · CC BY-SA 3.0'); // retried after the pause, found
+  assert.equal(updates.length, 2); // no miss recorded in between
+  assert.ok(qu.stats.searchBusy >= 1 && firstBusy < busyUntil);
+});
+
+test('ImageQueue: search busy for > 1 h → model deferred ~6 h, never recorded as a miss', async () => {
+  const clock = fakeClock();
+  const { sql, updates } = fakeSql({ fu: { name: 'Future', brand: 'Honda', style: 'underbone' } });
+  const start = clock.now();
+  const busyUntil = start + 3 * 3600_000;
+  const searches: number[] = [];
+  const infos: string[] = [];
+  const fetchFn: FetchFn = async (u) => {
+    const url = new URL(u);
+    if (url.searchParams.has('titles')) return respond({ body: BATCH });
+    searches.push(clock.now());
+    if (clock.now() < busyUntil) return respond({ body: CIRRUS_BUSY });
+    return respond({ body: url.host.startsWith('commons') ? COMMONS_FUTURE : EMPTY });
+  };
+  const qu = new ImageQueue(sql, { info: (m) => infos.push(m), warn: () => {} }, { enabled: true, fetchFn, clock });
+  qu.enqueue(['fu']);
+  await qu.idle();
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].credit, 'Wikimedia Commons · CC BY-SA 3.0');
+  // Backoff 1,2,4,8,16,30 min … then (busy > 1 h) a ~6 h deferral: the successful retry is ≥ 6 h after start.
+  const gaps = searches.slice(1).map((t, i) => t - searches[i]);
+  assert.ok(gaps.some((g) => g >= 6 * 3600_000 - 60_000), JSON.stringify(gaps));
+  assert.ok(searches.length < 12, `searches: ${searches.length}`);
+  assert.ok(infos.some((m) => /progress: .*searchParked/.test(m)), 'periodic progress log');
 });

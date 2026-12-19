@@ -228,3 +228,10 @@ Heavy originals (e.g. Honda 360° PNGs ≈ 2363×1575, several MB) are served as
 
 ### Deploy
 - `sharp` ^0.35.6 is a regular dependency (prebuilt `@img/sharp-linux-x64` + libvips for glibc, Node ≥ 20.9); `npm ci && npm run build` verified on linux x64 glibc / Node 22.
+
+## v1.5.1 — Search-only pause (added 2026-12-19)
+Server-only fix: `cirrussearch-too-busy-error` was pausing ALL Wikimedia lookups (stuck at "303 found, 1092 queued").
+1. Search-backend API errors (`cirrussearch-*`, `search-*`) now pause **only search requests** (Commons file search, Wikipedia search) with their own backoff (Retry-After, else 1 → 2 → 4 … → 30 min, reset on a successful search). A search attempted while paused fails at once without a request, so the shared 1 req/s chain is never held up. Batch title lookups (`titles=…&prop=pageimages`, no search) keep running.
+2. Search pressure: one request at a time (shared chain), ≥ 3 s between search requests, Commons `gsrlimit=3` (was 5), Wikipedia search `gsrlimit=3`.
+3. Queue order: the batch title pass runs first for the whole queue (priority, then background); search-based work (priority first) runs only while search is not paused. A model hit by "search busy" is parked at the front of the search lane and retried when the pause ends; if search has been busy for > 1 h, that model's searches are deferred ~6 h. Neither is ever recorded as a miss (`image_checked_at` untouched).
+4. Log `[images] progress: N found, N without image, N queued, N searchParked[, search paused N min]` every 5 min while the queue is active, plus once when it drains.

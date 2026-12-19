@@ -342,7 +342,7 @@ export function commonsSearchUrl(phrase: string): string {
     generator: 'search',
     gsrnamespace: '6',
     gsrsearch: `"${phrase}" filetype:bitmap`,
-    gsrlimit: '5',
+    gsrlimit: '3',
     prop: 'imageinfo',
     iiprop: 'url|extmetadata|mime',
     iiextmetadatafilter: 'LicenseShortName',

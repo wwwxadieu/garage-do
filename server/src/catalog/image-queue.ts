@@ -13,7 +13,7 @@
 import type { Sql } from '../db.js';
 import type { FetchFn, FetchLog } from './nhtsa.js';
 import { lookupBatch, lookupOne, type ModelImage, type ModelRef } from './images.js';
-import { PermanentImageError, WikimediaClient, type Clock } from './wikimedia.js';
+import { PermanentImageError, SearchBusyError, WikimediaClient, realClock, type Clock } from './wikimedia.js';
 
 export const IMAGE_RECHECK_DAYS = 7;
 /** Bump when the lookup gets better: misses recorded by older versions are re-checked once. */
@@ -24,6 +24,12 @@ const BATCH_MODELS = 10;
 const MODEL_ERROR_LIMIT = 3;
 const MODEL_PARK_MS = 30 * 60 * 1000;
 const MAX_QUEUE = 5000;
+/** Search busy for longer than this → that model's searches are deferred SEARCH_DEFER_MS. */
+const SEARCH_LONG_BUSY_MS = 60 * 60_000;
+const SEARCH_DEFER_MS = 6 * 3600_000;
+const PROGRESS_EVERY_MS = 5 * 60_000;
+/** The worker never sleeps longer than this in one go (so stop() and new work are noticed). */
+const MAX_IDLE_SLEEP_MS = 60_000;
 
 export interface ImageQueueOptions {
   enabled: boolean;
@@ -57,11 +63,14 @@ export class ImageQueue {
   private running: Promise<void> | null = null;
   private modelErrors = new Map<string, number>();
   private parkedUntil = new Map<string, number>();
+  /** v1.5.1: models whose searches are deferred (search busy > 1 h): id → retry time. Not recorded. */
+  private deferred = new Map<string, number>();
+  private lastProgress = 0;
   private stopped = false;
   private waiters: (() => void)[] = [];
   readonly client: WikimediaClient;
   /** Counters for logs/tests. */
-  readonly stats = { found: 0, missing: 0, errors: 0 };
+  readonly stats = { found: 0, missing: 0, errors: 0, searchBusy: 0 };
 
   constructor(
     private sql: Sql,
@@ -86,7 +95,13 @@ export class ImageQueue {
 
   /** Models waiting or being looked up. */
   get size(): number {
-    return this.where.size;
+    return this.where.size + this.deferred.size;
+  }
+
+  /** Models waiting for the search backend (parked in the detail lane while search is paused, or deferred). */
+  get searchParked(): number {
+    const d = this.lanes.detail;
+    return (this.client.searchPaused ? d.hi.length + d.lo.length : 0) + this.deferred.size;
   }
 
   private now(): number {
@@ -101,7 +116,7 @@ export class ImageQueue {
     if (!this.enabled) return;
     const now = this.now();
     for (const id of ids) {
-      if ((this.parkedUntil.get(id) ?? 0) > now) continue;
+      if ((this.parkedUntil.get(id) ?? 0) > now || this.deferred.has(id)) continue;
       const at = this.where.get(id);
       if (at) {
         if (opts.priority && !this.priority.has(id)) {
@@ -115,7 +130,7 @@ export class ImageQueue {
         }
         continue;
       }
-      if (this.where.size >= MAX_QUEUE) break;
+      if (this.size >= MAX_QUEUE) break; // queued + deferred stay bounded
       this.parkedUntil.delete(id);
       this.where.set(id, 'batch');
       if (opts.priority) {
@@ -175,6 +190,7 @@ export class ImageQueue {
     }
     this.where.clear();
     this.priority.clear();
+    this.deferred.clear();
     this.notifyIdle();
   }
 
@@ -186,18 +202,18 @@ export class ImageQueue {
   }
 
   private kick(): void {
-    if (this.running || !this.enabled || this.pending() === 0) return;
+    if (this.running || !this.enabled || this.pending() + this.deferred.size === 0) return;
     // Start on the next microtask so ids enqueued in the same tick (e.g. a page view) share a round.
     this.running = Promise.resolve()
       .then(() => this.loop())
       .catch((e) => this.log.warn(`[images] unexpected error: ${String(e)}`))
       .finally(() => {
         this.running = null;
-        if (!this.enabled || this.pending() === 0) {
+        if (!this.enabled || this.pending() + this.deferred.size === 0) {
           this.where.clear();
           this.priority.clear();
         }
-        if (this.enabled && this.pending() > 0) this.kick();
+        if (this.enabled && this.pending() + this.deferred.size > 0) this.kick();
         else this.notifyIdle();
       });
   }
@@ -218,39 +234,76 @@ export class ImageQueue {
     return lane.splice(0, n);
   }
 
-  /** Next unit of work: priority batch → priority detail → background batch → background detail. */
+  /**
+   * Next unit of work. The batch title pass goes first for the WHOLE queue (priority, then
+   * background) so non-search hits land quickly; search-based detail jobs (priority first) run only
+   * while the search backend is not paused.
+   */
   private next(): { stage: Stage; ids: string[] } | null {
     const { batch, detail } = this.lanes;
     if (batch.hi.length) {
       const ids = this.take(batch.hi, BATCH_MODELS);
       return { stage: 'batch', ids: [...ids, ...this.take(batch.lo, BATCH_MODELS - ids.length)] };
     }
-    if (detail.hi.length) return { stage: 'detail', ids: this.take(detail.hi, 1) };
     if (batch.lo.length) return { stage: 'batch', ids: this.take(batch.lo, BATCH_MODELS) };
+    if (this.client.searchPaused) return null;
+    if (detail.hi.length) return { stage: 'detail', ids: this.take(detail.hi, 1) };
     if (detail.lo.length) return { stage: 'detail', ids: this.take(detail.lo, 1) };
     return null;
   }
 
+  /** Deferred models whose time has come go back to the front of the detail lane. */
+  private releaseDeferred(now: number): void {
+    for (const [id, until] of this.deferred) {
+      if (until > now) continue;
+      this.deferred.delete(id);
+      this.where.set(id, 'detail');
+      (this.priority.has(id) ? this.lanes.detail.hi : this.lanes.detail.lo).unshift(id);
+    }
+  }
+
+  private progress(force = false): void {
+    const now = this.now();
+    if (!force && now - this.lastProgress < PROGRESS_EVERY_MS) return;
+    this.lastProgress = now;
+    const paused = this.client.searchPaused
+      ? `, search paused ${Math.ceil((this.client.searchPausedUntil - now) / 60_000)} min`
+      : '';
+    this.log.info(
+      `[images] progress: ${this.stats.found} found, ${this.stats.missing} without image, ${this.size} queued, ` +
+        `${this.searchParked} searchParked${paused}`,
+    );
+  }
+
   private async loop(): Promise<void> {
-    let done = 0;
+    const clock = this.opts.clock ?? realClock;
+    if (!this.lastProgress) this.lastProgress = this.now();
     for (;;) {
       if (!this.enabled) return;
+      this.releaseDeferred(this.now());
+      this.progress();
       const job = this.next();
-      if (!job) break;
+      if (!job) {
+        if (this.pending() + this.deferred.size === 0) break;
+        // Only search work left and search is paused / deferred: sleep until it may run again.
+        const wakes = [...this.deferred.values()];
+        if (this.pending() > 0) wakes.push(this.client.searchPausedUntil);
+        const wait = Math.min(Math.max(Math.min(...wakes) - this.now(), 1_000), MAX_IDLE_SLEEP_MS);
+        await clock.sleep(wait);
+        continue;
+      }
       try {
-        done += job.stage === 'batch' ? await this.runBatch(job.ids) : await this.runDetail(job.ids[0]);
+        if (job.stage === 'batch') await this.runBatch(job.ids);
+        else await this.runDetail(job.ids[0]);
       } catch (e) {
         // Database trouble: drop these ids; the next sweep / page view queues them again.
         this.log.warn(`[images] could not process ${job.ids.length} model(s): ${String(e)}`);
         for (const id of job.ids) if (!this.queuedInLane(id)) this.forget(id);
       }
-      if (done >= 100) {
-        this.log.info(`[images] progress: ${this.stats.found} found, ${this.stats.missing} without image, ${this.size} queued`);
-        done = 0;
-      }
     }
     if (this.stats.found + this.stats.missing > 0) {
-      this.log.info(`[images] queue drained: ${this.stats.found} found, ${this.stats.missing} without image (${this.client.requests} requests)`);
+      this.progress(true);
+      this.log.info(`[images] queue drained (${this.client.requests} requests)`);
     }
   }
 
@@ -287,9 +340,9 @@ export class ImageQueue {
     let hits: Map<string, ModelImage>;
     try {
       hits = await lookupBatch((u) => this.client.getJson(u), models);
-    } catch {
+    } catch (e) {
       this.stats.errors++;
-      if (this.client.paused) this.requeue('batch', models.map((m) => m.id));
+      if (this.client.paused || e instanceof SearchBusyError) this.requeue('batch', models.map((m) => m.id));
       // Not a global pause (e.g. an API error about this request): skip the batch pass for these.
       else this.requeue('detail', models.map((m) => m.id));
       return 0;
@@ -315,6 +368,16 @@ export class ImageQueue {
     try {
       img = await lookupOne((u) => this.client.getJson(u), m);
     } catch (e) {
+      if (e instanceof SearchBusyError) {
+        // Search backend busy: park (front of the detail lane, runs when search resumes), or after
+        // more than an hour of busy search, defer this model's searches ~6 h. Never a miss.
+        this.stats.searchBusy++;
+        if (this.client.searchBusyForMs > SEARCH_LONG_BUSY_MS) {
+          this.where.delete(id);
+          this.deferred.set(id, this.now() + SEARCH_DEFER_MS);
+        } else this.requeue('detail', [id]);
+        return 0;
+      }
       this.stats.errors++;
       if (e instanceof PermanentImageError) {
         // Our request was rejected: skip this model for a recheck period, without recording a miss.
