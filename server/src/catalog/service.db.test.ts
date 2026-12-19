@@ -71,7 +71,7 @@ test('catalog v1.1: seed styles, reclassify NHTSA names, image queue fills/marks
       const q = new URL(u).searchParams.get('gsrsearch') ?? '';
       const pages = q.includes('Yamaha MT-03')
         ? { '1': { title: 'Yamaha MT-03', index: 1, fullurl: 'https://en.wikipedia.org/wiki/Yamaha_MT-03',
-            pageimage: 'MT03.jpg', thumbnail: { source: 'https://upload.wikimedia.org/x/640px-MT03.jpg' } } }
+            pageimage: 'MT03.jpg', thumbnail: { source: 'https://thumb.wikimedia.org/x/960px-MT03.jpg?utm_source=en.wikipedia.org&utm_campaign=api' } } }
         : {};
       return { ok: true, status: 200, json: async () => ({ query: { pages } }) };
     };
@@ -108,16 +108,29 @@ test('catalog v1.1: seed styles, reclassify NHTSA names, image queue fills/marks
     await sql`UPDATE catalog_models SET image_url = NULL, image_checked_at = NULL WHERE id IN ${sql(ids.map((r) => r.id))}`;
     imgSvc.images.enqueue(ids.map((r) => r.id));
     await imgSvc.images.idle();
-    const rows = await sql<{ name: string; image_url: string | null; image_credit: string | null; image_source_url: string | null; image_checked_at: Date | null }[]>`
-      SELECT name, image_url, image_credit, image_source_url, image_checked_at FROM catalog_models WHERE id IN ${sql(ids.map((r) => r.id))}`;
+    const rows = await sql<{ id: string; name: string; image_url: string | null; image_credit: string | null; image_source_url: string | null; image_checked_at: Date | null }[]>`
+      SELECT id, name, image_url, image_credit, image_source_url, image_checked_at FROM catalog_models WHERE id IN ${sql(ids.map((r) => r.id))}`;
     const mt = rows.find((r) => r.name === 'MT-03')!;
     const vi = rows.find((r) => r.name === 'Vision')!;
-    assert.equal(mt.image_url, 'https://upload.wikimedia.org/x/640px-MT03.jpg');
+    assert.equal(mt.image_url, 'https://thumb.wikimedia.org/x/960px-MT03.jpg');
     assert.equal(mt.image_credit, 'Wikipedia / Wikimedia Commons');
     assert.equal(mt.image_source_url, 'https://en.wikipedia.org/wiki/Yamaha_MT-03');
     assert.equal(vi.image_url, null);
     assert.ok(vi.image_checked_at);
-    // Checked models are not due again (7-day rule) → enqueueDue skips them.
+    // v1.3 status counters.
+    const st = await imgSvc.status();
+    assert.ok(st.imageCount >= 1 && st.imageChecked >= 2 && st.imageChecked <= st.modelCount);
+    // v1.3: misses recorded by an older lookup are forgotten once per algorithm version.
+    await sql`UPDATE catalog_meta SET value = 'v1.3' WHERE key = 'image_algo'`;
+    await sql`INSERT INTO catalog_meta (key, value) VALUES ('image_algo', 'v1.1') ON CONFLICT (key) DO NOTHING`;
+    assert.ok((await imgSvc.images.resetOldMisses()) >= 1);
+    assert.equal(await imgSvc.images.resetOldMisses(), 0);
+    const [vi2] = await sql<{ image_checked_at: Date | null }[]>`SELECT image_checked_at FROM catalog_models WHERE id = ${vi.id}`;
+    assert.equal(vi2.image_checked_at, null);
+    const [mt2] = await sql<{ image_url: string | null }[]>`SELECT image_url FROM catalog_models WHERE id = ${mt.id}`;
+    assert.ok(mt2.image_url);
+    // Due sweep: seed models first.
+    assert.ok((await imgSvc.images.enqueueDue('all')) >= 1);
     imgSvc.images.stop();
     await sql`DELETE FROM catalog_models WHERE name LIKE ${'%' + stamp}`;
   } finally {

@@ -4,7 +4,6 @@ import {
   IMAGE_CREDIT,
   IMAGE_USER_AGENT,
   brandAliases,
-  findModelImage,
   pickImage,
   searchName,
   searchQueries,
@@ -12,8 +11,6 @@ import {
   wikiSearchUrl,
 } from './images.js';
 import { AIR_BLADE, EMPTY, FOREIGN_HOST, G310, MT03, UNRELATED } from './images.fixtures.js';
-import { ImageQueue } from './image-queue.js';
-import type { Sql } from '../db.js';
 
 test('wikiSearchUrl builds the documented query', () => {
   const u = new URL(wikiSearchUrl('"Yamaha MT-03" motorcycle'));
@@ -28,8 +25,9 @@ test('wikiSearchUrl builds the documented query', () => {
     piprop: 'thumbnail|name',
     pithumbsize: '640',
     inprop: 'url',
+    maxlag: '5',
     format: 'json',
-    origin: '*',
+    formatversion: '2',
   });
 });
 
@@ -89,117 +87,3 @@ test('pickImage follows search order, skips unrelated pages, logos, foreign host
   assert.equal(pickImage({ query: { pages: 'x' } }, 'Honda', 'Lead'), null);
 });
 
-test('findModelImage: phrase query first, loose query as fallback, UA header, errors thrown', async () => {
-  const calls: { url: string; headers: Record<string, string> }[] = [];
-  const fetchFn = async (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => {
-    calls.push({ url, headers: init.headers });
-    const q = new URL(url).searchParams.get('gsrsearch')!;
-    return { ok: true, status: 200, json: async () => (q.startsWith('"') ? EMPTY : AIR_BLADE) };
-  };
-  const img = await findModelImage('Honda', 'Air Blade 125', fetchFn);
-  assert.equal(img?.imageSourceUrl, 'https://en.wikipedia.org/wiki/Honda_Air_Blade');
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].headers['user-agent'], IMAGE_USER_AGENT);
-  assert.equal(IMAGE_USER_AGENT, 'GarageDo/1.1 (https://github.com/wwwxadieu/garage-do)');
-
-  const none = await findModelImage('Honda', 'Vision', async () => ({ ok: true, status: 200, json: async () => UNRELATED }));
-  assert.equal(none, null);
-  await assert.rejects(findModelImage('Honda', 'Vision', async () => ({ ok: false, status: 429, json: async () => ({}) })), /HTTP 429/);
-  await assert.rejects(
-    findModelImage('Honda', 'Vision', async () => {
-      throw new TypeError('fetch failed');
-    }),
-    /fetch failed/,
-  );
-});
-
-/** Minimal fake of the two queries ImageQueue runs (select one model / update it). */
-function fakeSql(models: Record<string, { name: string; brand: string }>) {
-  const updates: { id: string; url: unknown }[] = [];
-  const selects: number[] = [];
-  const sql = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
-    const text = strings.join('?');
-    if (text.includes('SELECT m.name')) {
-      selects.push(Date.now());
-      const m = models[values[0] as string];
-      return m ? [m] : [];
-    }
-    if (text.includes('UPDATE catalog_models')) {
-      const id = values[values.length - 1] as string;
-      updates.push({ id, url: text.includes('image_url = NULL') ? null : values[0] });
-      delete models[id]; // now checked
-      return [];
-    }
-    throw new Error('unexpected query: ' + text);
-  }) as unknown as Sql;
-  return { sql, updates, selects };
-}
-const silent = { info: () => {}, warn: () => {} };
-
-test('ImageQueue: dedupes, max 2 concurrent, spaced starts, records hits and misses', async () => {
-  const { sql, updates, selects } = fakeSql({
-    a: { name: 'MT-03', brand: 'Yamaha' },
-    b: { name: 'Vision', brand: 'Honda' },
-    c: { name: 'Air Blade 125', brand: 'Honda' },
-  });
-  let active = 0;
-  let peak = 0;
-  const starts: number[] = [];
-  const fetchFn = async (url: string) => {
-    starts.push(Date.now());
-    active++;
-    peak = Math.max(peak, active);
-    await new Promise((r) => setTimeout(r, 40));
-    active--;
-    const q = new URL(url).searchParams.get('gsrsearch')!;
-    const body = q.includes('MT-03') ? MT03 : q.includes('Air Blade') ? AIR_BLADE : UNRELATED;
-    return { ok: true, status: 200, json: async () => body };
-  };
-  const qu = new ImageQueue(sql, silent, { enabled: true, fetchFn, spacingMs: 20 });
-  qu.enqueue(['a', 'b', 'a', 'c', 'missing']);
-  qu.enqueue(['b']);
-  await qu.idle();
-  assert.ok(peak <= 2, `peak ${peak}`);
-  // Job starts are ≥ spacing apart (timer slack 3 ms); 'missing' still takes a slot but does no lookup.
-  assert.equal(selects.length, 4);
-  for (let i = 1; i < selects.length; i++) assert.ok(selects[i] - selects[i - 1] >= 17, `gap ${selects[i] - selects[i - 1]}`);
-  assert.ok(starts.length >= 3);
-  assert.deepEqual(updates.map((u) => u.id).sort(), ['a', 'b', 'c']);
-  assert.equal(updates.find((u) => u.id === 'b')?.url, null);
-  assert.match(String(updates.find((u) => u.id === 'a')?.url), /^https:\/\/upload\.wikimedia\.org\/.*MT-03/);
-  assert.deepEqual(qu.stats, { found: 2, missing: 1, errors: 0 });
-});
-
-test('ImageQueue: offline → nothing recorded, pauses after 3 failures, never throws', async () => {
-  const models: Record<string, { name: string; brand: string }> = {};
-  for (let i = 0; i < 6; i++) models[`m${i}`] = { name: `Model ${i}`, brand: 'Honda' };
-  const { sql, updates } = fakeSql(models);
-  const warnings: string[] = [];
-  let calls = 0;
-  const qu = new ImageQueue(sql, { info: () => {}, warn: (m) => warnings.push(m) }, {
-    enabled: true,
-    spacingMs: 0,
-    concurrency: 1,
-    fetchFn: async () => {
-      calls++;
-      throw new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } });
-    },
-  });
-  qu.enqueue(Object.keys(models));
-  await qu.idle();
-  assert.equal(updates.length, 0);
-  assert.equal(calls, 3);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /pausing/);
-  // Paused: further enqueues are ignored.
-  qu.enqueue(['m5']);
-  assert.equal(qu.size, 0);
-});
-
-test('ImageQueue: disabled queue ignores work', async () => {
-  const { sql } = fakeSql({ a: { name: 'Vision', brand: 'Honda' } });
-  const qu = new ImageQueue(sql, silent, { enabled: false });
-  qu.enqueue(['a']);
-  assert.equal(qu.size, 0);
-  assert.equal(await qu.enqueueDue(), 0);
-});

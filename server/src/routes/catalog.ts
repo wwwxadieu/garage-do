@@ -65,7 +65,7 @@ export const catalogRoutes: FastifyPluginAsync<{ sql: Sql; catalog: CatalogServi
       LIMIT 100`;
     // Lazy image lookup for models nobody checked yet — queued, never awaited.
     const due = rows.filter((r) => r.image_due).map((r) => r.id);
-    if (due.length) catalog.images.enqueue(due);
+    if (due.length) catalog.images.enqueue(due, { priority: true });
     return rows.map((r) => ({
       id: r.id,
       brandId: r.brand_id,

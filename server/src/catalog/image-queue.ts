@@ -1,42 +1,63 @@
 /**
- * Background queue that fills catalog_models.image_* from Wikipedia.
- * - at most `concurrency` lookups at once (2), starts spaced ≥ `spacingMs` apart (300 ms);
- * - never blocks a request: enqueue() only pushes ids;
- * - a model checked with no result is re-checked after 7 days (see DUE condition);
- * - network trouble (offline, 5xx, 429, timeout) is not recorded as "no image": the id is
- *   retried after 30 min, and after 3 failures in a row the whole queue pauses 15 min.
+ * Background queue that fills catalog_models.image_* from Wikimedia (API.md v1.1 + v1.3).
+ * - ONE worker: every request goes through a single WikimediaClient (serial, ≥ 1 s apart,
+ *   Retry-After / exponential backoff on 429, 503, maxlag, network errors);
+ * - stage "batch": up to BATCH_MODELS models per round, candidate titles looked up 50 per request;
+ *   models without a hit move to stage "detail" (Commons file search, then Wikipedia search);
+ * - two priorities: ids from GET /catalog/models (lazy) jump ahead of the background sweep;
+ * - progress lives in the database: a model is marked checked (image_checked_at) only after a hit
+ *   or after all three passes missed; a miss is re-checked after 7 days. Rate limits / network
+ *   errors are never recorded — the model stays queued and is retried when the pause ends.
+ * - enqueue() never blocks a request.
  */
 import type { Sql } from '../db.js';
 import type { FetchFn, FetchLog } from './nhtsa.js';
-import { findModelImage } from './images.js';
+import { lookupBatch, lookupOne, type ModelImage, type ModelRef } from './images.js';
+import { PermanentImageError, WikimediaClient, type Clock } from './wikimedia.js';
 
 export const IMAGE_RECHECK_DAYS = 7;
-const RETRY_AFTER_ERROR_MS = 30 * 60 * 1000;
-const PAUSE_MS = 15 * 60 * 1000;
-const PAUSE_AFTER_FAILURES = 3;
+/** Bump when the lookup gets better: misses recorded by older versions are re-checked once. */
+export const IMAGE_ALGO_VERSION = 'v1.3.1'; // v1.3.1: thumb.wikimedia.org thumbnails accepted
+export const POPULAR_BRAND_SLUGS = ['honda', 'yamaha', 'suzuki', 'kawasaki', 'piaggio', 'sym'];
+const BATCH_MODELS = 10;
+/** A model whose own lookup keeps failing (not a global outage) is parked for 30 min. */
+const MODEL_ERROR_LIMIT = 3;
+const MODEL_PARK_MS = 30 * 60 * 1000;
 const MAX_QUEUE = 5000;
 
 export interface ImageQueueOptions {
   enabled: boolean;
   fetchFn?: FetchFn;
-  concurrency?: number;
+  /** Gap between two Wikimedia requests (default 1000 ms). */
   spacingMs?: number;
+  /** Backoff when no Retry-After is sent (default 60 s, doubling, max 30 min). */
+  backoffBaseMs?: number;
+  backoffMaxMs?: number;
+  clock?: Clock;
+  /** Use an existing client (shares its rate limit). */
+  client?: WikimediaClient;
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
+type Stage = 'batch' | 'detail';
+interface Lane {
+  hi: string[];
+  lo: string[];
+}
+
+const DUE = (sql: Sql) => sql`(m.image_checked_at IS NULL
+  OR (m.image_url IS NULL AND m.image_checked_at < now() - make_interval(days => ${IMAGE_RECHECK_DAYS})))`;
 
 export class ImageQueue {
-  private pending: string[] = [];
-  private queued = new Set<string>();
-  private active = 0;
-  private lastStart = 0;
-  private retryAfter = new Map<string, number>();
-  private pausedUntil = 0;
-  private failures = 0;
+  private lanes: Record<Stage, Lane> = { batch: { hi: [], lo: [] }, detail: { hi: [], lo: [] } };
+  /** id → stage it is waiting in (or running). */
+  private where = new Map<string, Stage>();
+  private priority = new Set<string>();
+  private running: Promise<void> | null = null;
+  private modelErrors = new Map<string, number>();
+  private parkedUntil = new Map<string, number>();
   private stopped = false;
   private waiters: (() => void)[] = [];
-  readonly concurrency: number;
-  readonly spacingMs: number;
+  readonly client: WikimediaClient;
   /** Counters for logs/tests. */
   readonly stats = { found: 0, missing: 0, errors: 0 };
 
@@ -45,120 +66,279 @@ export class ImageQueue {
     private log: FetchLog,
     private opts: ImageQueueOptions,
   ) {
-    this.concurrency = Math.max(1, opts.concurrency ?? 2);
-    this.spacingMs = Math.max(0, opts.spacingMs ?? 300);
+    this.client =
+      opts.client ??
+      new WikimediaClient({
+        fetchFn: opts.fetchFn,
+        log,
+        clock: opts.clock,
+        spacingMs: opts.spacingMs,
+        backoffBaseMs: opts.backoffBaseMs,
+        backoffMaxMs: opts.backoffMaxMs,
+      });
   }
 
   get enabled(): boolean {
     return this.opts.enabled && !this.stopped;
   }
 
+  /** Models waiting or being looked up. */
   get size(): number {
-    return this.pending.length + this.active;
+    return this.where.size;
   }
 
-  /** Queue model ids for a lookup (deduped, fire-and-forget). */
-  enqueue(ids: Iterable<string>): void {
+  private now(): number {
+    return (this.opts.clock ?? { now: Date.now }).now();
+  }
+
+  /**
+   * Queue model ids (deduped, fire-and-forget). `priority` = a user is looking at them right now
+   * (GET /catalog/models): they go ahead of the background sweep, also if already queued.
+   */
+  enqueue(ids: Iterable<string>, opts: { priority?: boolean } = {}): void {
     if (!this.enabled) return;
-    const now = Date.now();
-    if (now < this.pausedUntil) return;
-    for (const [k, t] of this.retryAfter) if (t <= now) this.retryAfter.delete(k);
+    const now = this.now();
     for (const id of ids) {
-      if (this.queued.has(id) || (this.retryAfter.get(id) ?? 0) > now) continue;
-      if (this.pending.length >= MAX_QUEUE) break;
-      this.queued.add(id);
-      this.pending.push(id);
+      if ((this.parkedUntil.get(id) ?? 0) > now) continue;
+      const at = this.where.get(id);
+      if (at) {
+        if (opts.priority && !this.priority.has(id)) {
+          const lane = this.lanes[at];
+          const i = lane.lo.indexOf(id);
+          if (i >= 0) {
+            lane.lo.splice(i, 1);
+            lane.hi.push(id);
+          }
+          this.priority.add(id);
+        }
+        continue;
+      }
+      if (this.where.size >= MAX_QUEUE) break;
+      this.parkedUntil.delete(id);
+      this.where.set(id, 'batch');
+      if (opts.priority) {
+        this.priority.add(id);
+        this.lanes.batch.hi.push(id);
+      } else this.lanes.batch.lo.push(id);
     }
-    this.pump();
+    this.kick();
   }
 
-  /** Queue every due model (seed models only by default), most popular first. Returns how many were due. */
-  async enqueueDue(scope: 'seed' | 'all' = 'seed'): Promise<number> {
+  /**
+   * Queue every due model, in this order: seed models, models of the popular brands
+   * (Honda, Yamaha, Suzuki, Kawasaki, Piaggio, SYM), then the rest. Returns how many were due.
+   */
+  async enqueueDue(scope: 'seed' | 'all' = 'all'): Promise<number> {
     if (!this.enabled) return 0;
     const rows = await this.sql<{ id: string }[]>`
       SELECT m.id FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
-      WHERE (${scope}::text = 'all' OR m.source = 'seed')
-        AND (m.image_checked_at IS NULL
-             OR (m.image_url IS NULL AND m.image_checked_at < now() - make_interval(days => ${IMAGE_RECHECK_DAYS})))
-      ORDER BY b.rank, m.rank, lower(m.name)
+      WHERE (${scope}::text = 'all' OR m.source = 'seed') AND ${DUE(this.sql)}
+      ORDER BY (m.source = 'seed') DESC, (b.slug IN ${this.sql(POPULAR_BRAND_SLUGS)}) DESC,
+               b.rank, m.rank, lower(m.name)
       LIMIT ${MAX_QUEUE}`;
     this.enqueue(rows.map((r) => r.id));
     return rows.length;
   }
 
+  /**
+   * Once per database and IMAGE_ALGO_VERSION: forget misses recorded by an older lookup so
+   * they are tried again with the new passes. Returns how many models were reset.
+   */
+  async resetOldMisses(): Promise<number> {
+    return this.sql.begin(async (tx) => {
+      const [changed] = await tx`
+        INSERT INTO catalog_meta (key, value) VALUES ('image_algo', ${IMAGE_ALGO_VERSION})
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+          WHERE catalog_meta.value IS DISTINCT FROM EXCLUDED.value
+        RETURNING key`;
+      if (!changed) return 0;
+      const res = await tx`
+        UPDATE catalog_models SET image_checked_at = NULL
+        WHERE image_url IS NULL AND image_checked_at IS NOT NULL`;
+      return res.count;
+    });
+  }
+
   /** Resolves when nothing is pending or running (tests). */
   idle(): Promise<void> {
-    if (this.size === 0) return Promise.resolve();
+    if (this.size === 0 && !this.running) return Promise.resolve();
     return new Promise((r) => this.waiters.push(r));
   }
 
   stop(): void {
     this.stopped = true;
-    this.clear();
-  }
-
-  private clear(): void {
-    for (const id of this.pending) this.queued.delete(id);
-    this.pending = [];
+    for (const lane of Object.values(this.lanes)) {
+      lane.hi = [];
+      lane.lo = [];
+    }
+    this.where.clear();
+    this.priority.clear();
     this.notifyIdle();
   }
 
   private notifyIdle(): void {
-    if (this.size !== 0) return;
+    if (this.size !== 0 || this.running) return;
     const w = this.waiters;
     this.waiters = [];
     for (const fn of w) fn();
   }
 
-  private pump(): void {
-    while (this.active < this.concurrency && this.pending.length) {
-      const id = this.pending.shift()!;
-      this.active++;
-      void this.run(id)
-        .catch((e) => this.log.warn(`[images] unexpected error: ${String(e)}`))
-        .finally(() => {
-          this.active--;
-          this.queued.delete(id);
-          this.pump();
-          this.notifyIdle();
-        });
+  private kick(): void {
+    if (this.running || !this.enabled || this.pending() === 0) return;
+    // Start on the next microtask so ids enqueued in the same tick (e.g. a page view) share a round.
+    this.running = Promise.resolve()
+      .then(() => this.loop())
+      .catch((e) => this.log.warn(`[images] unexpected error: ${String(e)}`))
+      .finally(() => {
+        this.running = null;
+        if (!this.enabled || this.pending() === 0) {
+          this.where.clear();
+          this.priority.clear();
+        }
+        if (this.enabled && this.pending() > 0) this.kick();
+        else this.notifyIdle();
+      });
+  }
+
+  private pending(): number {
+    const { batch, detail } = this.lanes;
+    return batch.hi.length + batch.lo.length + detail.hi.length + detail.lo.length;
+  }
+
+  private queuedInLane(id: string): boolean {
+    const at = this.where.get(id);
+    if (!at) return false;
+    const lane = this.lanes[at];
+    return lane.hi.includes(id) || lane.lo.includes(id);
+  }
+
+  private take(lane: string[], n: number): string[] {
+    return lane.splice(0, n);
+  }
+
+  /** Next unit of work: priority batch → priority detail → background batch → background detail. */
+  private next(): { stage: Stage; ids: string[] } | null {
+    const { batch, detail } = this.lanes;
+    if (batch.hi.length) {
+      const ids = this.take(batch.hi, BATCH_MODELS);
+      return { stage: 'batch', ids: [...ids, ...this.take(batch.lo, BATCH_MODELS - ids.length)] };
+    }
+    if (detail.hi.length) return { stage: 'detail', ids: this.take(detail.hi, 1) };
+    if (batch.lo.length) return { stage: 'batch', ids: this.take(batch.lo, BATCH_MODELS) };
+    if (detail.lo.length) return { stage: 'detail', ids: this.take(detail.lo, 1) };
+    return null;
+  }
+
+  private async loop(): Promise<void> {
+    let done = 0;
+    for (;;) {
+      if (!this.enabled) return;
+      const job = this.next();
+      if (!job) break;
+      try {
+        done += job.stage === 'batch' ? await this.runBatch(job.ids) : await this.runDetail(job.ids[0]);
+      } catch (e) {
+        // Database trouble: drop these ids; the next sweep / page view queues them again.
+        this.log.warn(`[images] could not process ${job.ids.length} model(s): ${String(e)}`);
+        for (const id of job.ids) if (!this.queuedInLane(id)) this.forget(id);
+      }
+      if (done >= 100) {
+        this.log.info(`[images] progress: ${this.stats.found} found, ${this.stats.missing} without image, ${this.size} queued`);
+        done = 0;
+      }
+    }
+    if (this.stats.found + this.stats.missing > 0) {
+      this.log.info(`[images] queue drained: ${this.stats.found} found, ${this.stats.missing} without image (${this.client.requests} requests)`);
     }
   }
 
-  private async run(id: string): Promise<void> {
-    // Reserve a start slot ≥ spacingMs after the previous one.
-    const slot = Math.max(Date.now(), this.lastStart + this.spacingMs);
-    this.lastStart = slot;
-    if (slot > Date.now()) await sleep(slot - Date.now());
-    if (!this.enabled || Date.now() < this.pausedUntil) return;
+  /** Put ids back at the front of their lane (after a transient error). */
+  private requeue(stage: Stage, ids: string[]): void {
+    if (!this.enabled) return;
+    const hi = ids.filter((id) => this.priority.has(id));
+    const lo = ids.filter((id) => !this.priority.has(id));
+    this.lanes[stage].hi.unshift(...hi);
+    this.lanes[stage].lo.unshift(...lo);
+    for (const id of ids) this.where.set(id, stage);
+  }
 
-    const [row] = await this.sql<{ name: string; brand: string }[]>`
-      SELECT m.name, b.name AS brand FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
-      WHERE m.id = ${id}
-        AND (m.image_checked_at IS NULL
-             OR (m.image_url IS NULL AND m.image_checked_at < now() - make_interval(days => ${IMAGE_RECHECK_DAYS})))`;
-    if (!row) return; // gone or already checked
+  private forget(id: string): void {
+    this.where.delete(id);
+    this.priority.delete(id);
+  }
 
-    let img;
+  /** Rows still due (gone / already checked ids are dropped). */
+  private async load(ids: string[]): Promise<ModelRef[]> {
+    if (!ids.length) return [];
+    const rows = await this.sql<{ id: string; name: string; brand: string; style: string | null }[]>`
+      SELECT m.id, m.name, b.name AS brand, m.style
+      FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
+      WHERE m.id IN ${this.sql(ids)} AND ${DUE(this.sql)}`;
+    const found = new Set(rows.map((r) => r.id));
+    for (const id of ids) if (!found.has(id)) this.forget(id);
+    return rows.map((r) => ({ id: r.id, brand: r.brand, model: r.name, style: r.style }));
+  }
+
+  private async runBatch(ids: string[]): Promise<number> {
+    const models = await this.load(ids);
+    if (!models.length) return 0;
+    let hits: Map<string, ModelImage>;
     try {
-      img = await findModelImage(row.brand, row.name, this.opts.fetchFn);
+      hits = await lookupBatch((u) => this.client.getJson(u), models);
+    } catch {
+      this.stats.errors++;
+      if (this.client.paused) this.requeue('batch', models.map((m) => m.id));
+      // Not a global pause (e.g. an API error about this request): skip the batch pass for these.
+      else this.requeue('detail', models.map((m) => m.id));
+      return 0;
+    }
+    for (const m of models) {
+      const img = hits.get(m.id);
+      if (img) {
+        await this.save(m.id, img);
+        this.forget(m.id);
+      } else {
+        // On to Commons / Wikipedia search, keeping its priority.
+        this.where.set(m.id, 'detail');
+        (this.priority.has(m.id) ? this.lanes.detail.hi : this.lanes.detail.lo).push(m.id);
+      }
+    }
+    return hits.size;
+  }
+
+  private async runDetail(id: string): Promise<number> {
+    const [m] = await this.load([id]);
+    if (!m) return 0;
+    let img: ModelImage | null;
+    try {
+      img = await lookupOne((u) => this.client.getJson(u), m);
     } catch (e) {
       this.stats.errors++;
-      this.failures++;
-      this.retryAfter.set(id, Date.now() + RETRY_AFTER_ERROR_MS);
-      if (this.failures >= PAUSE_AFTER_FAILURES && Date.now() >= this.pausedUntil) {
-        this.pausedUntil = Date.now() + PAUSE_MS;
-        const err = e as Error & { cause?: { code?: string; message?: string } };
-        const reason = err instanceof Error
-          ? `${err.name}: ${err.message}${err.cause ? ` (${err.cause.code ?? err.cause.message})` : ''}`
-          : String(e);
-        this.log.warn(`[images] Wikipedia unreachable (${reason}); pausing image lookups for 15 min`);
-        this.clear();
+      if (e instanceof PermanentImageError) {
+        // Our request was rejected: skip this model for a recheck period, without recording a miss.
+        this.parkedUntil.set(id, this.now() + IMAGE_RECHECK_DAYS * 24 * 3600_000);
+        this.forget(id);
+        return 0;
       }
-      return;
+      const n = (this.modelErrors.get(id) ?? 0) + 1;
+      // During a global pause the error is not this model's fault: keep it at the front.
+      if (n >= MODEL_ERROR_LIMIT && !this.client.paused) {
+        this.modelErrors.delete(id);
+        this.parkedUntil.set(id, this.now() + MODEL_PARK_MS);
+        this.forget(id);
+      } else {
+        this.modelErrors.set(id, n);
+        this.requeue('detail', [id]);
+      }
+      return 0;
     }
-    this.failures = 0;
-    this.retryAfter.delete(id);
+    this.modelErrors.delete(id);
+    await this.save(id, img);
+    this.forget(id);
+    return 1;
+  }
+
+  private async save(id: string, img: ModelImage | null): Promise<void> {
     if (img) {
       this.stats.found++;
       await this.sql`

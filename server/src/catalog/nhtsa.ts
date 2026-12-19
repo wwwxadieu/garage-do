@@ -8,6 +8,8 @@ export interface FetchLog {
 export type FetchFn = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<{
   ok: boolean;
   status: number;
+  /** Response headers (native fetch has them; used for Retry-After). */
+  headers?: { get(name: string): string | null };
   json(): Promise<unknown>;
 }>;
 

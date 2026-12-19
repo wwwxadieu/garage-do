@@ -211,3 +211,27 @@ export const SEED_BRANDS: SeedBrand[] = [
     ],
   },
 ];
+
+/**
+ * v1.3 — extra English-Wikipedia article titles for models whose article uses another name
+ * ("Brand|Model" as in SEED_BRANDS → titles). These titles are *trusted* by the image matcher
+ * (they skip the brand+model word check, but must still contain the brand), so only list
+ * articles about the very same bike sold under another name. A title that does not exist on
+ * Wikipedia is harmless (the batch lookup just reports it missing); a wrong one is not — keep it small.
+ */
+export const IMAGE_TITLE_ALIASES: Record<string, string[]> = {
+  'Honda|Wave Alpha': ['Honda Wave series', 'Honda Wave'],
+  'Honda|Wave RSX': ['Honda Wave series', 'Honda Wave'],
+  'Honda|Vario 125': ['Honda Click'], // same scooter, sold as Click in TH/PH
+  'Honda|Vario 160': ['Honda Click'],
+  'Honda|SH 125i': ['Honda SH'],
+  'Honda|SH 160i': ['Honda SH'],
+  'Honda|MSX 125 (Grom)': ['Honda Grom'],
+  'Yamaha|R15 V4': ['Yamaha YZF-R15'],
+  'Yamaha|Exciter 150': ['Yamaha Y15ZR'], // Exciter 150 = Y15ZR / MX King 150 / Sniper 150
+  'Yamaha|Exciter 155 VVA': ['Yamaha Y16ZR'], // Exciter 155 = Y16ZR / MX King 155
+  'Suzuki|Raider R150': ['Suzuki Satria F150'], // same bike, Indonesian name
+  'Suzuki|Satria F150': ['Suzuki Raider R150'],
+  'KTM|Duke 200': ['KTM 200 Duke'],
+  'KTM|Duke 390': ['KTM 390 Duke'],
+};

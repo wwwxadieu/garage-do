@@ -14,6 +14,10 @@ export interface CatalogStatus {
   source: string;
   brandCount: number;
   modelCount: number;
+  /** v1.3: models that have an image. */
+  imageCount: number;
+  /** v1.3: models whose image lookup is done (found or not found). */
+  imageChecked: number;
 }
 
 /** Dedupe key for a model inside a brand: ignores case, diacritics, punctuation and a leading brand word. */
@@ -43,12 +47,14 @@ export class CatalogService {
       images?: boolean;
       imageFetchFn?: FetchFn;
       imageSpacingMs?: number;
+      imageBackoffBaseMs?: number;
     } = { live: true },
   ) {
     this.images = new ImageQueue(sql, log, {
       enabled: opts.images ?? opts.live,
       fetchFn: opts.imageFetchFn,
       spacingMs: opts.imageSpacingMs,
+      backoffBaseMs: opts.imageBackoffBaseMs,
     });
   }
 
@@ -57,13 +63,18 @@ export class CatalogService {
       SELECT
         (SELECT value FROM catalog_meta WHERE key = 'updated_at') AS updated_at,
         (SELECT value FROM catalog_meta WHERE key = 'source') AS source`;
-    const [counts] = await this.sql<{ brands: number; models: number }[]>`
-      SELECT (SELECT count(*) FROM catalog_brands) AS brands, (SELECT count(*) FROM catalog_models) AS models`;
+    const [counts] = await this.sql<{ brands: number; models: number; images: number; checked: number }[]>`
+      SELECT (SELECT count(*) FROM catalog_brands) AS brands,
+             (SELECT count(*) FROM catalog_models) AS models,
+             (SELECT count(*) FROM catalog_models WHERE image_url IS NOT NULL) AS images,
+             (SELECT count(*) FROM catalog_models WHERE image_checked_at IS NOT NULL) AS checked`;
     return {
       updatedAt: meta?.updated_at ?? null,
       source: meta?.source ?? 'seed',
       brandCount: counts.brands,
       modelCount: counts.models,
+      imageCount: Number(counts.images),
+      imageChecked: Number(counts.checked),
     };
   }
 
@@ -141,11 +152,16 @@ export class CatalogService {
     if (n) this.log.info(`[catalog] classified ${n} models by name`);
     const b = await this.backfillBikeStyles();
     if (b) this.log.info(`[catalog] back-filled style for ${b} bikes`);
+    if (this.images.enabled) {
+      const r = await this.images.resetOldMisses();
+      if (r) this.log.info(`[images] ${r} models without image will be checked again (new lookup)`);
+    }
   }
 
+  /** Background sweep over every model still due (seed → popular brands → rest). */
   private queueImages(): void {
     void this.images
-      .enqueueDue('seed')
+      .enqueueDue('all')
       .catch((e) => this.log.warn(`[images] could not queue lookups: ${String(e)}`));
   }
 
