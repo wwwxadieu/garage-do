@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { sslFor } from './config.js';
 
-export type Sql = postgres.Sql<{ bigint: number }>;
+export type Sql = postgres.Sql<{ bigint: number; date: string }>;
 
 export function createSql(databaseUrl: string): Sql {
   return postgres(databaseUrl, {
@@ -20,6 +20,13 @@ export function createSql(databaseUrl: string): Sql {
         from: [20],
         serialize: (x: number) => String(x),
         parse: (x: string) => Number(x),
+      },
+      // date (parts.warranty_until) stays a plain 'YYYY-MM-DD' string — no timezone shifts.
+      date: {
+        to: 1082,
+        from: [1082],
+        serialize: (x: string) => x,
+        parse: (x: string) => x,
       },
     },
   }) as unknown as Sql;

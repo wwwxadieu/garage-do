@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, getToken, setToken, setUnauthorizedHandler } from './api';
 import { clearPhotoCache } from './photos';
+import { clearApiCaches } from './api';
 import type { User } from './types';
 
 const USER_KEY = 'garagedo.user';
@@ -38,6 +39,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem('garagedo.bike');
     clearPhotoCache();
+    clearApiCaches();
     setUserState(null);
     setSignedIn(false);
   }, []);

@@ -67,3 +67,7 @@ export const BikeArt = () => (
     <path d="M18 38l16-18h20l10 8 10 10M34 20l-6-8h-8M54 20l6-8h10M44 20l6 18" />
   </svg>
 );
+export const IconWarn = (p: P) => <Svg {...p}><path d="M12 3l10 18H2z" /><path d="M12 10v4M12 17.5h.01" /></Svg>;
+export const IconShield = (p: P) => <Svg {...p}><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /></Svg>;
+export const IconChevron = (p: P) => <Svg strokeWidth={2.2} {...p}><path d="M6 9l6 6 6-6" /></Svg>;
+export const IconBox = (p: P) => <Svg {...p}><path d="M3 7l9-4 9 4v10l-9 4-9-4z" /><path d="M3 7l9 4 9-4M12 11v10" /></Svg>;

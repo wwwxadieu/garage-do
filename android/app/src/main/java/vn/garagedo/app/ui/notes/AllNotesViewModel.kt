@@ -14,7 +14,7 @@ import vn.garagedo.app.data.DataChange
 import vn.garagedo.app.data.GarageRepository
 import vn.garagedo.app.data.NoteSummary
 
-data class NoteWithBike(val note: NoteSummary, val bikeName: String)
+data class NoteWithBike(val note: NoteSummary, val bikeName: String, val bikeStyle: String)
 
 data class AllNotesState(
     val loading: Boolean = true,
@@ -24,7 +24,15 @@ data class AllNotesState(
     val query: String = "",
 ) {
     val visible: List<NoteWithBike>
-        get() = items.filter { (filter == null || it.note.status == filter) && matches(it) }
+        get() = visibleFor(null)
+
+    /** [style] = effective bike-style filter shared with the Garage tab (null = all). */
+    fun visibleFor(style: String?): List<NoteWithBike> =
+        items.filter {
+            (filter == null || it.note.status == filter) &&
+                (style == null || it.bikeStyle == style) &&
+                matches(it)
+        }
 
     private fun matches(n: NoteWithBike): Boolean {
         val q = query.trim()
@@ -61,7 +69,7 @@ class AllNotesViewModel(private val repo: GarageRepository) : ViewModel() {
                     }.awaitAll()
                     val firstErr = results.firstNotNullOfOrNull { (it.second as? ApiResult.Err)?.message }
                     val all = results.flatMap { (bike, r) ->
-                        (r as? ApiResult.Ok)?.value.orEmpty().map { NoteWithBike(it, bike.displayName) }
+                        (r as? ApiResult.Ok)?.value.orEmpty().map { NoteWithBike(it, bike.displayName, bike.styleKey) }
                     }.sortedByDescending { it.note.updatedAt ?: "" }
                     _state.update {
                         it.copy(

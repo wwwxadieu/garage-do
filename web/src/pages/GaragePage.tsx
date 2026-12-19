@@ -1,12 +1,14 @@
+import { FEATURES } from '../lib/features';
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useGarage } from '../lib/garage';
-import { bikeLabel, moneyShort } from '../lib/format';
+import { bikeLabel, moneyShort, styleOf } from '../lib/format';
 import { downscaleImage, forgetPhoto } from '../lib/photos';
 import { useNotes } from '../lib/useNotes';
-import type { Bike } from '../lib/types';
+import type { Bike, BikeStyle } from '../lib/types';
+import { ExtImage, StyleChips, StyleModal, StyleTag } from '../components/BikeStyle';
 import { BikeArt, IconMore, IconPlus, IconSettings } from '../components/Icons';
 import { NoteDetail } from '../components/NoteDetail';
 import { useToast } from '../components/Toast';
@@ -14,7 +16,10 @@ import { AuthImage, Avatar, ConfirmDialog, EmptyBox, ErrorBox, Legend, Menu, Not
 
 export default function GaragePage() {
   const { user } = useAuth();
-  const { bikes, bikesError, stats, selectedBikeId, selectBike, reloadBikes, bumpNotes, reloadStats } = useGarage();
+  const {
+    bikes, bikesError, stats, selectedBikeId, selectBike, reloadBikes, bumpNotes, reloadStats,
+    visibleBikes, ownedStyles, styleFilter, setStyleFilter,
+  } = useGarage();
   const { notes, error, retry } = useNotes(selectedBikeId);
   const wide = useIsWide();
   const [params, setParams] = useSearchParams();
@@ -23,6 +28,8 @@ export default function GaragePage() {
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Bike | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
+  const [restyling, setRestyling] = useState<Bike | null>(null);
+  const [busyStyle, setBusyStyle] = useState(false);
 
   const bike = bikes?.find((b) => b.id === selectedBikeId) ?? null;
   const paramNote = params.get('note');
@@ -61,6 +68,21 @@ export default function GaragePage() {
       toast('Đã đổi ảnh xe');
     } catch (e) {
       toast(errMsg(e));
+    }
+  };
+
+  const saveStyle = async (style: BikeStyle) => {
+    if (!restyling) return;
+    setBusyStyle(true);
+    try {
+      await api.setBikeStyle(restyling.id, style);
+      await reloadBikes();
+      setRestyling(null);
+      toast('Đã đổi kiểu xe');
+    } catch (e) {
+      toast(errMsg(e));
+    } finally {
+      setBusyStyle(false);
     }
   };
 
@@ -114,18 +136,32 @@ export default function GaragePage() {
             Garage còn trống. <Link to="/them-xe" className="link strong">Thêm chiếc xe đầu tiên</Link> để bắt đầu ghi chú độ.
           </EmptyBox>
         )}
-        {bikes && bikes.length > 0 && (
+        {FEATURES.garageStyleFilter && ownedStyles.length > 1 && (
+          <StyleChips
+            className="scroll-chips"
+            options={ownedStyles}
+            value={styleFilter}
+            onChange={setStyleFilter}
+            label="Lọc xe theo kiểu"
+          />
+        )}
+        {visibleBikes && visibleBikes.length > 0 && (
           <div className="bike-row">
-            {bikes.map((b) => {
+            {visibleBikes.map((b) => {
               const active = b.id === selectedBikeId;
               const meta = [b.year, b.color, `${b.noteCount} ghi chú`].filter(Boolean).join(' · ');
               return (
                 <div key={b.id} className={`bike-card${active ? ' active' : ''}`}>
                   <button type="button" className="bike-select" aria-pressed={active} onClick={() => selectBike(b.id)}>
                     <div className="bike-art">
-                      {b.coverPhotoId ? <AuthImage id={b.coverPhotoId} alt="" className="bike-img" /> : <BikeArt />}
+                      {b.coverPhotoId ? (
+                        <AuthImage id={b.coverPhotoId} alt="" className="bike-img" />
+                      ) : (
+                        <ExtImage src={b.modelImageUrl} alt={bikeLabel(b)} className="bike-img" fallback={<BikeArt />} />
+                      )}
                     </div>
                     <div className="bike-text">
+                      <StyleTag style={b.style} className="bike-style" />
                       <div className="bike-name">{b.nickname || bikeLabel(b)}</div>
                       <div className="muted small">{b.nickname ? `${bikeLabel(b)} · ${meta}` : meta}</div>
                     </div>
@@ -146,6 +182,7 @@ export default function GaragePage() {
                             inp.click();
                           },
                         },
+                        { label: 'Đổi kiểu xe', onClick: () => setRestyling(b) },
                         { label: 'Xoá xe', danger: true, onClick: () => setDeleting(b) },
                       ]}
                     />
@@ -189,6 +226,15 @@ export default function GaragePage() {
           <IconPlus size={20} /> {bikes.length ? 'GHI CHÚ MỚI' : 'THÊM XE'}
         </button>
       )}
+
+      <StyleModal
+        open={!!restyling}
+        bikeName={restyling ? restyling.nickname || bikeLabel(restyling) : ''}
+        current={styleOf(restyling?.style)}
+        busy={busyStyle}
+        onSave={saveStyle}
+        onClose={() => setRestyling(null)}
+      />
 
       <ConfirmDialog
         open={!!deleting}

@@ -1,6 +1,6 @@
 import type {
-  AuthResponse, Bike, BikeInput, BikeModel, Brand, CatalogStatus, Note, NoteSummary,
-  Part, PartInput, PartStatus, Photo, PhotoKind, Stats, User,
+  AuthResponse, Bike, LegalRules, BikeInput, BikeModel, BikeStyle, Brand, CatalogStatus, Note, NoteSummary,
+  Part, PartInput, PartStatus, Photo, PhotoKind, Stats, StyleCount, User,
 } from './types';
 
 export const API_BASE: string = (
@@ -93,6 +93,12 @@ async function json<T>(method: string, path: string, body?: Body, keepalive = fa
   return (await res.json()) as T;
 }
 
+let legalCache: Promise<LegalRules> | null = null;
+/** Forget session caches (sign-out). */
+export function clearApiCaches() {
+  legalCache = null;
+}
+
 const q = (o: Record<string, string | undefined>) => {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(o)) if (v) p.set(k, v);
@@ -113,14 +119,16 @@ export const api = {
   // catalog
   catalogStatus: () => json<CatalogStatus>('GET', '/catalog/status'),
   brands: () => json<Brand[]>('GET', '/catalog/brands'),
-  models: (brandId?: string, search?: string) =>
-    json<BikeModel[]>('GET', '/catalog/models' + q({ brandId, q: search })),
+  models: (brandId?: string, search?: string, style?: BikeStyle) =>
+    json<BikeModel[]>('GET', '/catalog/models' + q({ brandId, q: search, style })),
+  styles: () => json<StyleCount[]>('GET', '/catalog/styles'),
   refreshCatalog: () => json<CatalogStatus>('POST', '/catalog/refresh'),
 
   // bikes
-  bikes: () => json<Bike[]>('GET', '/bikes'),
+  bikes: (style?: BikeStyle) => json<Bike[]>('GET', '/bikes' + q({ style })),
   createBike: (b: BikeInput) => json<Bike>('POST', '/bikes', b as unknown as Record<string, unknown>),
   updateBike: (id: string, b: Partial<BikeInput>) => json<Bike>('PATCH', `/bikes/${id}`, b as unknown as Record<string, unknown>),
+  setBikeStyle: (id: string, style: BikeStyle) => json<Bike>('PATCH', `/bikes/${id}`, { style }),
   deleteBike: (id: string) => json<void>('DELETE', `/bikes/${id}`),
 
   // notes
@@ -139,6 +147,17 @@ export const api = {
   setPartStatus: (id: string, status: PartStatus) => json<Part>('PATCH', `/parts/${id}`, { status }),
   deletePart: (id: string) => json<void>('DELETE', `/parts/${id}`),
   quickAdd: (noteId: string, text: string) => json<Part>('POST', `/notes/${noteId}/quick-add`, { text }),
+
+  // legal (cached in memory for the session)
+  legalRules: (): Promise<LegalRules> => {
+    if (!legalCache) {
+      legalCache = json<LegalRules>('GET', '/legal/rules');
+      legalCache.catch(() => {
+        legalCache = null;
+      });
+    }
+    return legalCache;
+  },
 
   // photos
   uploadPhoto: (file: Blob, kind: PhotoKind, ids: { noteId?: string; partId?: string; bikeId?: string }) => {

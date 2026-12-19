@@ -26,18 +26,27 @@ export async function noteSummaries(sql: Sql, ownerId: string, where: ReturnType
   return sql<NoteSummaryRow[]>`
     SELECT n.id, n.bike_id, n.title, n.body, n.status, n.status_auto, n.updated_at,
            a.part_count, a.installed_count, a.bought_count, a.planned_count,
-           a.total, a.spent, a.installed_total, a.bought_total, a.planned_total
+           a.total, a.spent, a.installed_total, a.bought_total, a.planned_total,
+           a.labor_total, a.high_count, a.low_count, a.high_rule_keys,
+           a.stock_kept, a.stock_sold, a.stock_discarded
     FROM notes n
     CROSS JOIN LATERAL (
       SELECT count(*) AS part_count,
              count(*) FILTER (WHERE p.status = 'installed') AS installed_count,
              count(*) FILTER (WHERE p.status = 'bought') AS bought_count,
              count(*) FILTER (WHERE p.status = 'planned') AS planned_count,
-             coalesce(sum(p.price * p.quantity), 0)::int8 AS total,
-             coalesce(sum(p.price * p.quantity) FILTER (WHERE p.status IN ('bought', 'installed')), 0)::int8 AS spent,
-             coalesce(sum(p.price * p.quantity) FILTER (WHERE p.status = 'installed'), 0)::int8 AS installed_total,
-             coalesce(sum(p.price * p.quantity) FILTER (WHERE p.status = 'bought'), 0)::int8 AS bought_total,
-             coalesce(sum(p.price * p.quantity) FILTER (WHERE p.status = 'planned'), 0)::int8 AS planned_total
+             coalesce(sum(p.price * p.quantity + p.labor_cost), 0)::int8 AS total,
+             coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status IN ('bought', 'installed')), 0)::int8 AS spent,
+             coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status = 'installed'), 0)::int8 AS installed_total,
+             coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status = 'bought'), 0)::int8 AS bought_total,
+             coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status = 'planned'), 0)::int8 AS planned_total,
+             coalesce(sum(p.labor_cost), 0)::int8 AS labor_total,
+             count(*) FILTER (WHERE p.legal_risk = 'high') AS high_count,
+             count(*) FILTER (WHERE p.legal_risk = 'low') AS low_count,
+             array_agg(DISTINCT p.legal_rule_key) FILTER (WHERE p.legal_risk = 'high' AND p.legal_rule_key IS NOT NULL) AS high_rule_keys,
+             count(*) FILTER (WHERE p.stock_part = 'kept') AS stock_kept,
+             count(*) FILTER (WHERE p.stock_part = 'sold') AS stock_sold,
+             count(*) FILTER (WHERE p.stock_part = 'discarded') AS stock_discarded
       FROM parts p WHERE p.note_id = n.id
     ) a
     WHERE n.owner_id = ${ownerId} AND ${where}
@@ -51,14 +60,23 @@ export async function loadNote(sql: Sql, ownerId: string, id: string) {
     SELECT brand_name, model_name, nickname FROM bikes WHERE id = ${row.bike_id} AND owner_id = ${ownerId}`;
   const parts = await sql<PartRow[]>`
     SELECT * FROM parts WHERE note_id = ${id} AND owner_id = ${ownerId} ORDER BY position ASC, created_at ASC`;
-  const photos = await sql<PhotoRow[]>`
+  const allPhotos = await sql<PhotoRow[]>`
     SELECT id, note_id, part_id, kind, width, height, created_at FROM photos
     WHERE note_id = ${id} AND owner_id = ${ownerId} ORDER BY created_at ASC`;
+  // Note.photos keeps its v1.0 meaning (before/after/part); receipts only appear under their part.
+  const photos = allPhotos.filter((p) => p.kind !== 'receipt');
+  const byPart = new Map<string, PhotoRow[]>();
+  for (const p of allPhotos) {
+    if (!p.part_id || (p.kind !== 'part' && p.kind !== 'receipt')) continue;
+    const list = byPart.get(p.part_id) ?? [];
+    list.push(p);
+    byPart.set(p.part_id, list);
+  }
   return {
     ...toNoteSummary(row),
     body: row.body,
     bikeName: bike ? `${bike.brand_name} ${bike.model_name}` : '',
-    parts: parts.map(toPart),
+    parts: parts.map((p) => toPart(p, byPart.get(p.id) ?? [])),
     photos: photos.map(toPhoto),
     installedTotal: Number(row.installed_total),
     boughtTotal: Number(row.bought_total),
@@ -132,8 +150,10 @@ export const noteRoutes: FastifyPluginAsync<{ sql: Sql }> = async (app, { sql })
         VALUES (${req.userId}, ${src.bike_id}, ${title}, ${src.body})
         RETURNING id`;
       await tx`
-        INSERT INTO parts (owner_id, note_id, name, category, price, quantity, shop, link, status, note, position)
-        SELECT owner_id, ${n.id}, name, category, price, quantity, shop, link, 'planned', note, position
+        INSERT INTO parts (owner_id, note_id, name, category, price, quantity, shop, link, status, note, position,
+                           labor_cost, install_note, legal_risk, legal_rule_key, legal_auto)
+        SELECT owner_id, ${n.id}, name, category, price, quantity, shop, link, 'planned', note, position,
+               labor_cost, install_note, legal_risk, legal_rule_key, legal_auto
         FROM parts WHERE note_id = ${id} AND owner_id = ${req.userId}`;
       return n.id;
     });

@@ -1,6 +1,9 @@
 package vn.garagedo.app.ui.catalog
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +11,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -53,15 +58,25 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vn.garagedo.app.data.BikeModel
+import vn.garagedo.app.ui.common.BikePhoto
 import vn.garagedo.app.ui.common.ErrorBox
 import vn.garagedo.app.ui.common.Fmt
 import vn.garagedo.app.ui.common.LoadingBox
+import vn.garagedo.app.ui.common.StyleFilterRow
+import vn.garagedo.app.ui.common.StyleSelectorRow
+import vn.garagedo.app.ui.common.StyleTag
 import vn.garagedo.app.ui.common.screenViewModel
 import vn.garagedo.app.ui.theme.GarageColors
 import vn.garagedo.app.ui.theme.GarageText
@@ -176,6 +191,16 @@ fun CatalogScreen(
                     }
                 }
             }
+            val styleOptions = vm.styleOptions
+            if (styleOptions.isNotEmpty()) {
+                item(key = "styles") {
+                    StyleFilterRow(
+                        options = styleOptions,
+                        selected = vm.selectedStyle,
+                        onSelect = vm::selectStyle,
+                    )
+                }
+            }
             when {
                 vm.modelsLoading && vm.models.isEmpty() -> item(key = "loading") { LoadingBox() }
                 vm.error != null && vm.models.isEmpty() -> item(key = "error") {
@@ -225,9 +250,17 @@ private fun ModelRow(m: BikeModel, selected: Boolean, onClick: () -> Unit) {
         border = BorderStroke(1.dp, if (selected) GarageColors.Orange else GarageColors.Outline),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            BikePhoto(
+                url = m.imageUrl,
+                iconSize = 24.dp,
+                modifier = Modifier
+                    .size(width = 64.dp, height = 48.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+            )
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     listOfNotNull(m.brandName, m.name).joinToString(" "),
@@ -235,9 +268,22 @@ private fun ModelRow(m: BikeModel, selected: Boolean, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val sub = listOfNotNull(m.type, m.years).joinToString(" · ")
-                if (sub.isNotEmpty()) {
-                    Text(sub, style = MaterialTheme.typography.bodySmall, color = GarageColors.Muted, maxLines = 1)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    StyleTag(m.styleKey)
+                    val sub = listOfNotNull(m.type, m.years).joinToString(" · ")
+                    if (sub.isNotEmpty()) {
+                        Text(
+                            sub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GarageColors.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             m.cc?.let { Text("${it}cc", style = GarageText.mono, color = GarageColors.Muted) }
@@ -262,7 +308,13 @@ private fun SelectionPanel(vm: CatalogViewModel, onAdded: () -> Unit) {
                 .fillMaxWidth(),
         ) {
             HorizontalDivider(color = GarageColors.Outline)
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            // Keep the panel from covering the whole screen (image + fields + IME): cap and scroll.
+            val maxPanel = (LocalConfiguration.current.screenHeightDp * 0.7f).dp
+            val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            Box(
+                Modifier.fillMaxWidth().heightIn(max = maxPanel).verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.TopCenter,
+            ) {
                 Column(
                     modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -275,6 +327,7 @@ private fun SelectionPanel(vm: CatalogViewModel, onAdded: () -> Unit) {
                             style = MaterialTheme.typography.titleLarge,
                             color = GarageColors.Orange,
                         )
+                        if (!imeVisible) ModelHero(model)
                     } else {
                         Text("NHẬP TAY", style = MaterialTheme.typography.labelSmall, color = GarageColors.Muted)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -295,6 +348,11 @@ private fun SelectionPanel(vm: CatalogViewModel, onAdded: () -> Unit) {
                                 modifier = Modifier.weight(1.4f),
                             )
                         }
+                        Text("Kiểu xe", style = MaterialTheme.typography.labelMedium, color = GarageColors.Muted)
+                        StyleSelectorRow(
+                            selected = vm.manualStyle,
+                            onSelect = { vm.manualStyle = it },
+                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
@@ -350,3 +408,58 @@ private fun SelectionPanel(vm: CatalogViewModel, onAdded: () -> Unit) {
         }
     }
 }
+
+/** 16:9 model image with style tag + Wikimedia credit (opens [BikeModel.imageSourceUrl]). */
+@Composable
+private fun ModelHero(model: BikeModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp)),
+        ) {
+            BikePhoto(
+                url = model.imageUrl,
+                iconSize = 56.dp,
+                contentDescription = listOfNotNull(model.brandName, model.name).joinToString(" "),
+                modifier = Modifier.fillMaxSize(),
+            )
+            StyleTag(
+                model.styleKey,
+                solid = true,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+            )
+        }
+        if (model.imageUrl != null) {
+            val uriHandler = LocalUriHandler.current
+            val source = model.imageSourceUrl
+            val license = licenseOf(model.imageCredit)
+            val credit = "Ảnh: Wikipedia / Wikimedia Commons" + if (license.isNotEmpty()) " · $license" else ""
+            Text(
+                credit,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    textDecoration = if (source != null) TextDecoration.Underline else TextDecoration.None,
+                ),
+                color = GarageColors.Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (source != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(role = Role.Button, onClickLabel = "Mở trang nguồn ảnh") {
+                            runCatching { uriHandler.openUri(source) }
+                        }
+                        .padding(vertical = 6.dp)
+                } else {
+                    Modifier.padding(vertical = 6.dp)
+                },
+            )
+        }
+    }
+}
+
+/** "Wikimedia Commons · CC BY-SA 4.0" → "CC BY-SA 4.0" (mirrors web licenseOf). */
+private fun licenseOf(credit: String?): String =
+    (credit ?: "").replace(Regex("^\\s*(wikipedia|wikimedia commons)\\s*[·\\-–|]\\s*", RegexOption.IGNORE_CASE), "").trim()

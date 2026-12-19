@@ -7,7 +7,7 @@ import { toPhoto, type PhotoRow } from './serializers.js';
 import { touchNote } from './notes.js';
 
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-const KINDS = ['before', 'after', 'part', 'bike'] as const;
+const KINDS = ['before', 'after', 'part', 'bike', 'receipt'] as const;
 type Kind = (typeof KINDS)[number];
 
 const PHOTO_COLS = ['id', 'note_id', 'part_id', 'kind', 'width', 'height', 'created_at'];
@@ -53,8 +53,9 @@ export const photoRoutes: FastifyPluginAsync<{ sql: Sql }> = async (app, { sql }
       const [n] = await sql`SELECT 1 FROM notes WHERE id = ${ids.noteId} AND owner_id = ${uid}`;
       if (!n) throw notFound('Không tìm thấy ghi chú');
       noteId = ids.noteId;
-    } else if (kind === 'part') {
-      if (!ids.partId) throw badRequest('Thiếu partId cho ảnh món đồ');
+    } else if (kind === 'part' || kind === 'receipt') {
+      if (!ids.partId)
+        throw badRequest(kind === 'part' ? 'Thiếu partId cho ảnh món đồ' : 'Thiếu partId cho ảnh hoá đơn / bảo hành');
       const [p] = await sql<{ note_id: string }[]>`SELECT note_id FROM parts WHERE id = ${ids.partId} AND owner_id = ${uid}`;
       if (!p) throw notFound('Không tìm thấy món đồ');
       partId = ids.partId;

@@ -19,6 +19,8 @@ import vn.garagedo.app.data.GarageRepository
 import vn.garagedo.app.data.NoteSummary
 import vn.garagedo.app.data.PhotoKind
 import vn.garagedo.app.data.Stats
+import vn.garagedo.app.ui.common.Labels
+import vn.garagedo.app.ui.common.StyleOption
 
 data class GarageUiState(
     val loading: Boolean = true,
@@ -30,8 +32,30 @@ data class GarageUiState(
     val notes: List<NoteSummary> = emptyList(),
     val stats: Stats? = null,
     val creatingNote: Boolean = false,
+    /** Raw style filter chosen by the user; see [styleFilter] for the effective value. */
+    val styleFilterRaw: String? = null,
 ) {
-    val selectedBike: Bike? get() = bikes.firstOrNull { it.id == selectedBikeId }
+    /** Styles the user owns (API enum order) with bike counts. */
+    val ownedStyles: List<StyleOption>
+        get() {
+            val counts = bikes.groupingBy { it.styleKey }.eachCount()
+            return Labels.styles.filter { it.key in counts }.map { it.copy(count = counts[it.key]) }
+        }
+
+    /** Filter only applies while the user owns 2+ styles and still owns the filtered one (mirrors web). */
+    val styleFilter: String?
+        get() {
+            val owned = ownedStyles
+            return if (owned.size > 1 && owned.any { it.key == styleFilterRaw }) styleFilterRaw else null
+        }
+
+    val visibleBikes: List<Bike>
+        get() {
+            val f = styleFilter ?: return bikes
+            return bikes.filter { it.styleKey == f }
+        }
+
+    val selectedBike: Bike? get() = visibleBikes.firstOrNull { it.id == selectedBikeId }
 }
 
 class GarageViewModel(private val repo: GarageRepository) : ViewModel() {
@@ -73,14 +97,43 @@ class GarageViewModel(private val repo: GarageRepository) : ViewModel() {
             if (showSpinner) _state.update { it.copy(loading = true, error = null) }
             when (val r = repo.bikes()) {
                 is ApiResult.Ok -> {
-                    val bikes = r.value
                     val current = _state.value.selectedBikeId
-                    val selected = if (bikes.any { it.id == current }) current else bikes.firstOrNull()?.id
-                    val changed = selected != current
-                    _state.update { it.copy(loading = false, error = null, bikes = bikes, selectedBikeId = selected) }
+                    _state.update {
+                        val next = it.copy(loading = false, error = null, bikes = r.value)
+                        next.copy(selectedBikeId = validSelection(next))
+                    }
+                    val changed = _state.value.selectedBikeId != current
                     if (changed || _state.value.notes.isEmpty()) loadNotes(showSpinner = true)
                 }
                 is ApiResult.Err -> _state.update { it.copy(loading = false, error = r.message) }
+            }
+        }
+    }
+
+    /** Keeps the selection inside the (style-filtered) visible bikes. */
+    private fun validSelection(s: GarageUiState): String? {
+        val visible = s.visibleBikes
+        return if (visible.any { it.id == s.selectedBikeId }) s.selectedBikeId else visible.firstOrNull()?.id
+    }
+
+    /** null = all styles. Survives fold/unfold (Activity-scoped ViewModel). */
+    fun setStyleFilter(style: String?) {
+        val current = _state.value.selectedBikeId
+        _state.update {
+            val next = it.copy(styleFilterRaw = style)
+            next.copy(selectedBikeId = validSelection(next))
+        }
+        if (_state.value.selectedBikeId != current) {
+            _state.update { it.copy(notes = emptyList()) }
+            loadNotes(showSpinner = true)
+        }
+    }
+
+    fun setBikeStyle(bikeId: String, style: String) {
+        viewModelScope.launch {
+            when (val r = repo.setBikeStyle(bikeId, style)) {
+                is ApiResult.Ok -> _messages.tryEmit("Đã đổi kiểu xe")
+                is ApiResult.Err -> _messages.tryEmit(r.message)
             }
         }
     }

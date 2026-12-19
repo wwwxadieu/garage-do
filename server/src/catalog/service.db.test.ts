@@ -60,3 +60,67 @@ test('catalog: seed loads offline, NHTSA names merge without losing seed metadat
     await sql.end();
   }
 });
+
+test('catalog v1.1: seed styles, reclassify NHTSA names, image queue fills/marks models', { skip: !url && 'TEST_DATABASE_URL not set' }, async () => {
+  const sql = createSql(url!);
+  try {
+    await migrate(sql);
+    const silent = { info: () => {}, warn: () => {} };
+    const stamp = Date.now();
+    const imageFetch = async (u: string) => {
+      const q = new URL(u).searchParams.get('gsrsearch') ?? '';
+      const pages = q.includes('Yamaha MT-03')
+        ? { '1': { title: 'Yamaha MT-03', index: 1, fullurl: 'https://en.wikipedia.org/wiki/Yamaha_MT-03',
+            pageimage: 'MT03.jpg', thumbnail: { source: 'https://upload.wikimedia.org/x/640px-MT03.jpg' } } }
+        : {};
+      return { ok: true, status: 200, json: async () => ({ query: { pages } }) };
+    };
+    const svc = new CatalogService(sql, silent, {
+      live: true,
+      fetchFn: async (u: string) => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ Results: u.includes('/make/kawasaki/') ? [{ Model_Name: `KLX TestTrail ${stamp}` }] : [] }),
+      }),
+      images: false,
+    });
+    await svc.refresh();
+    const styleOf = async (brand: string, model: string) =>
+      (await sql<{ style: string }[]>`SELECT m.style FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
+        WHERE b.name = ${brand} AND m.name = ${model}`)[0]?.style;
+    assert.equal(await styleOf('Honda', 'Vision'), 'scooter');
+    assert.equal(await styleOf('Yamaha', 'Exciter 155 VVA'), 'underbone');
+    assert.equal(await styleOf('Kawasaki', 'Versys 650'), 'adventure');
+    assert.equal(await styleOf('Kawasaki', `KLX TestTrail ${stamp}`), 'offroad');
+
+    // A pre-v1.1 NHTSA row stuck at 'other' gets classified on refresh.
+    const [kaw] = await sql<{ id: string }[]>`SELECT id FROM catalog_brands WHERE name = 'Kawasaki'`;
+    await sql`INSERT INTO catalog_models (brand_id, name, slug, search, source)
+      VALUES (${kaw.id}, ${'Vulcan Test ' + stamp}, ${'vulcantest' + stamp}, ${'kawasaki vulcan test ' + stamp}, 'nhtsa')`;
+    assert.ok((await svc.reclassify()) >= 1);
+    assert.equal(await styleOf('Kawasaki', 'Vulcan Test ' + stamp), 'cruiser');
+
+    // Image queue against fake Wikipedia: MT-03 found, Vision checked with no result.
+    const imgSvc = new CatalogService(sql, silent, { live: false, images: true, imageFetchFn: imageFetch, imageSpacingMs: 0 });
+    const ids = await sql<{ id: string; name: string }[]>`
+      SELECT m.id, m.name FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
+      WHERE (b.name = 'Yamaha' AND m.name = 'MT-03') OR (b.name = 'Honda' AND m.name = 'Vision')`;
+    await sql`UPDATE catalog_models SET image_url = NULL, image_checked_at = NULL WHERE id IN ${sql(ids.map((r) => r.id))}`;
+    imgSvc.images.enqueue(ids.map((r) => r.id));
+    await imgSvc.images.idle();
+    const rows = await sql<{ name: string; image_url: string | null; image_credit: string | null; image_source_url: string | null; image_checked_at: Date | null }[]>`
+      SELECT name, image_url, image_credit, image_source_url, image_checked_at FROM catalog_models WHERE id IN ${sql(ids.map((r) => r.id))}`;
+    const mt = rows.find((r) => r.name === 'MT-03')!;
+    const vi = rows.find((r) => r.name === 'Vision')!;
+    assert.equal(mt.image_url, 'https://upload.wikimedia.org/x/640px-MT03.jpg');
+    assert.equal(mt.image_credit, 'Wikipedia / Wikimedia Commons');
+    assert.equal(mt.image_source_url, 'https://en.wikipedia.org/wiki/Yamaha_MT-03');
+    assert.equal(vi.image_url, null);
+    assert.ok(vi.image_checked_at);
+    // Checked models are not due again (7-day rule) → enqueueDue skips them.
+    imgSvc.images.stop();
+    await sql`DELETE FROM catalog_models WHERE name LIKE ${'%' + stamp}`;
+  } finally {
+    await sql.end();
+  }
+});
