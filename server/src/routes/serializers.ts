@@ -28,6 +28,9 @@ export interface BikeRow {
   cover_photo_id: string | null;
   style: string;
   model_image_url: string | null;
+  model_image_kind?: string | null;
+  model_image_credit?: string | null;
+  model_image_by_me?: boolean | null;
   note_count: number;
   created_at: Date;
   updated_at: Date;
@@ -42,8 +45,12 @@ export const toBike = (r: BikeRow) => ({
   nickname: r.nickname,
   coverPhotoId: r.cover_photo_id,
   style: r.style ?? 'other',
-  modelImageUrl: r.model_image_url ?? null,
+  // v1.6: a member photo has no external original (internal marker) → only modelImageApiUrl.
+  modelImageUrl: r.model_image_kind === 'user' ? null : r.model_image_url ?? null,
   modelImageApiUrl: imageApiPath(r.model_id, r.model_image_url),
+  modelImageKind: r.model_image_kind ?? null,
+  modelImageCredit: r.model_image_credit ?? null,
+  modelImageUploadedByMe: Boolean(r.model_image_by_me),
   noteCount: Number(r.note_count ?? 0),
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),

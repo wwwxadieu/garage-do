@@ -1,5 +1,5 @@
 import { FEATURES } from '../lib/features';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -9,9 +9,10 @@ import { downscaleImage, forgetPhoto } from '../lib/photos';
 import { useNotes } from '../lib/useNotes';
 import type { Bike, BikeStyle } from '../lib/types';
 import { ExtImage, StyleChips, StyleModal, StyleTag } from '../components/BikeStyle';
-import { BikeArt, IconMore, IconPlus, IconSettings } from '../components/Icons';
+import { BikeArt, IconCamera, IconMore, IconPlus, IconSettings } from '../components/Icons';
 import { NoteDetail } from '../components/NoteDetail';
 import { useToast } from '../components/Toast';
+import { MemberCredit, UploadBar, useModelImage } from '../components/ModelImage';
 import { AuthImage, Avatar, ConfirmDialog, EmptyBox, ErrorBox, Legend, Menu, NoteCard, Spinner, useIsWide } from '../components/ui';
 
 export default function GaragePage() {
@@ -32,6 +33,27 @@ export default function GaragePage() {
   const [busyStyle, setBusyStyle] = useState(false);
 
   const bike = bikes?.find((b) => b.id === selectedBikeId) ?? null;
+
+  // v1.6 member sample photos: after a change, reload bikes (all cards on that model update).
+  const onModelChanged = useCallback(() => void reloadBikes(), [reloadBikes]);
+  const sample = useModelImage(onModelChanged);
+  const [usingPhoto, setUsingPhoto] = useState<string | null>(null);
+  const useCoverAsSample = async (b: Bike) => {
+    if (!b.coverPhotoId) return;
+    setUsingPhoto(b.id);
+    try {
+      await api.useBikePhotoAsModelImage(b.id, b.coverPhotoId);
+      await reloadBikes();
+      toast('Đã dùng ảnh xe làm ảnh mẫu · mọi thành viên sẽ thấy ảnh này');
+    } catch (e) {
+      toast(errMsg(e));
+    } finally {
+      setUsingPhoto(null);
+    }
+  };
+  const modelLabel = (b: Bike) => `${b.brandName} ${b.modelName}`;
+  /** Linked catalog model without any image (member photo possible). */
+  const modelNoImage = (b: Bike) => !!b.modelId && !b.modelImageApiUrl && !b.modelImageUrl;
   const paramNote = params.get('note');
   const selectedNoteId = wide && notes && notes.length ? (notes.some((n) => n.id === paramNote) ? paramNote : notes[0].id) : null;
 
@@ -149,6 +171,9 @@ export default function GaragePage() {
           <div className="bike-row">
             {visibleBikes.map((b) => {
               const active = b.id === selectedBikeId;
+              const showSampleAdd = !b.coverPhotoId && modelNoImage(b);
+              const showMemberCredit = !b.coverPhotoId && b.modelImageKind === 'user' && !!b.modelImageApiUrl;
+              const uploading = !!b.modelId && sample.busyId === b.modelId;
               const meta = [b.year, b.color, `${b.noteCount} ghi chú`].filter(Boolean).join(' · ');
               return (
                 <div key={b.id} className={`bike-card${active ? ' active' : ''}`}>
@@ -166,6 +191,16 @@ export default function GaragePage() {
                           fallback={<BikeArt />}
                         />
                       )}
+                      {showMemberCredit && (
+                        <span className="bike-art-credit" title={b.modelImageCredit ?? undefined}>
+                          Ảnh: {(b.modelImageCredit ?? 'thành viên').replace(/^Ảnh thành viên\s*·\s*/, '')}
+                        </span>
+                      )}
+                      {uploading && (
+                        <span className="bike-art-progress">
+                          <UploadBar pct={sample.pct} />
+                        </span>
+                      )}
                     </div>
                     <div className="bike-text">
                       <StyleTag style={b.style} className="bike-style" />
@@ -173,11 +208,22 @@ export default function GaragePage() {
                       <div className="muted small">{b.nickname ? `${bikeLabel(b)} · ${meta}` : meta}</div>
                     </div>
                   </button>
+                  {showSampleAdd && !uploading && (
+                    <button
+                      type="button"
+                      className="bike-sample-add"
+                      onClick={() => sample.upload(b.modelId!)}
+                      aria-label={`Thêm ảnh mẫu cho ${modelLabel(b)}`}
+                    >
+                      <IconCamera size={14} /> Thêm ảnh mẫu
+                    </button>
+                  )}
                   <div className="bike-menu">
                     <Menu
                       label={`Thao tác cho ${bikeLabel(b)}`}
                       icon={<IconMore size={18} />}
                       buttonClass="icon-btn small-btn"
+                      fixed
                       items={[
                         {
                           label: 'Đổi ảnh xe',
@@ -189,6 +235,15 @@ export default function GaragePage() {
                             inp.click();
                           },
                         },
+                        ...(modelNoImage(b)
+                          ? [{ label: 'Thêm ảnh mẫu', onClick: () => sample.upload(b.modelId!) }]
+                          : []),
+                        ...(modelNoImage(b) && b.coverPhotoId
+                          ? [{ label: 'Dùng ảnh xe này làm ảnh mẫu', onClick: () => void useCoverAsSample(b) }]
+                          : []),
+                        ...(b.modelImageKind === 'user' && b.modelImageUploadedByMe
+                          ? [{ label: 'Gỡ ảnh mẫu', danger: true, onClick: () => sample.askRemove(b.modelId!, modelLabel(b)) }]
+                          : []),
                         { label: 'Đổi kiểu xe', onClick: () => setRestyling(b) },
                         { label: 'Xoá xe', danger: true, onClick: () => setDeleting(b) },
                       ]}
@@ -200,6 +255,34 @@ export default function GaragePage() {
           </div>
         )}
       </section>
+
+      {bike && bike.modelId && (modelNoImage(bike) || (bike.modelImageKind === 'user' && bike.modelImageUploadedByMe)) && (
+        <div className="sample-strip" role="region" aria-label="Ảnh mẫu của dòng xe">
+          {modelNoImage(bike) ? (
+            <>
+              <div className="grow min0">
+                <div className="strong small-plus">{modelLabel(bike)} chưa có ảnh mẫu</div>
+                <div className="muted xsmall">Ảnh bạn đặt sẽ hiện cho mọi thành viên khi chọn dòng xe này.</div>
+                {sample.busyId === bike.modelId && <UploadBar pct={sample.pct} />}
+              </div>
+              {bike.coverPhotoId ? (
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => void useCoverAsSample(bike)} disabled={usingPhoto === bike.id}>
+                  <IconCamera size={16} /> {usingPhoto === bike.id ? 'Đang đặt…' : 'Dùng ảnh xe này làm ảnh mẫu'}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => sample.upload(bike.modelId!)} disabled={sample.busyId === bike.modelId}>
+                  <IconCamera size={16} /> Thêm ảnh mẫu
+                </button>
+              )}
+            </>
+          ) : (
+            <div className="grow min0 small">
+              Ảnh mẫu của {modelLabel(bike)}:{' '}
+              <MemberCredit credit={bike.modelImageCredit} mine onRemove={() => sample.askRemove(bike.modelId!, modelLabel(bike))} />
+            </div>
+          )}
+        </div>
+      )}
 
       {bike && (
         <section className="stack gap-m">
@@ -242,6 +325,8 @@ export default function GaragePage() {
         onSave={saveStyle}
         onClose={() => setRestyling(null)}
       />
+
+      {sample.dialog}
 
       <ConfirmDialog
         open={!!deleting}

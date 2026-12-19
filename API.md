@@ -235,3 +235,41 @@ Server-only fix: `cirrussearch-too-busy-error` was pausing ALL Wikimedia lookups
 2. Search pressure: one request at a time (shared chain), ≥ 3 s between search requests, Commons `gsrlimit=3` (was 5), Wikipedia search `gsrlimit=3`.
 3. Queue order: the batch title pass runs first for the whole queue (priority, then background); search-based work (priority first) runs only while search is not paused. A model hit by "search busy" is parked at the front of the search lane and retried when the pause ends; if search has been busy for > 1 h, that model's searches are deferred ~6 h. Neither is ever recorded as a miss (`image_checked_at` untouched).
 4. Log `[images] progress: N found, N without image, N queued, N searchParked[, search paused N min]` every 5 min while the queue is active, plus once when it drains.
+
+## v1.6 — Member sample photos ("Ảnh mẫu do thành viên đặt", added 2026-12-19)
+Many catalog models have no image. Any logged-in member can set a sample photo for such a model; everyone then sees it. Server + web; no field renamed or removed.
+
+### Fields
+- Model (GET /catalog/models and the responses below): `imageKind` may now be `"user"`; new `imageUploadedByMe` (Boolean — true when the current member photo was set by the caller). For `imageKind = "user"`: `imageUrl` = `null` (there is no external original — load `imageApiUrl`), `imageApiUrl` = `/catalog/models/<id>/image?v=<version>` (the version changes on every upload), `imageCredit` = `"Ảnh thành viên · <displayName at upload time>"`, `imageSourceUrl` = `null`.
+- Bike gains `modelImageKind` (`"official"|"wikimedia"|"user"|null`), `modelImageCredit` (String?), `modelImageUploadedByMe` (Boolean). For a member photo `modelImageUrl` = `null`; use `modelImageApiUrl`.
+- GET /catalog/status gains `userImageCount`.
+
+### POST /catalog/models/:id/image (auth, multipart/form-data, field `file`)
+- One image ≤ 10 MB (413 `too_large` "Ảnh quá lớn (tối đa 10 MB)"). Accepted: JPEG, PNG, WebP, AVIF/HEIF that the server's libvips can decode. The prebuilt sharp has no HEVC decoder, so iPhone **HEIC** is refused with 400 "Máy chủ chưa đọc được ảnh HEIC…" (the web app re-encodes to JPEG in the browser first, so Safari users are not affected). Anything else (GIF, SVG, garbage) → 400 `validation`.
+- Allowed only when the model has **no image** or its image is already a **member** image (any member may replace a member image). Official/Wikimedia image → 409 `conflict`. Unknown model → 404.
+- Processing (sharp): auto-rotate by EXIF orientation, **all metadata stripped** (EXIF incl. GPS, XMP, IPTC, ICC → sRGB), fit inside 1600×1600 (never upscaled), WebP q80 → table `model_user_images` (migration 006: `model_id` PK, `user_id`, `bytes`, `width`, `height`, `size`, `created_at`). The model gets `image_kind = 'user'`, `image_credit`, `image_url` = internal marker `member:<model id>:<random token>`, `image_checked_at = now()`; old `image_cache` rows of that model are dropped; 320/640 variants are pre-made in the background.
+- Rate limit: **20 member-photo uploads per hour per user**, shared with use-as-model-image (in-memory sliding window; 429 `rate_limited` + `Retry-After` seconds).
+- 200 → the model DTO.
+
+### DELETE /catalog/models/:id/image (auth)
+- Only the uploader of the current member photo: someone else → 403 `forbidden` ("Chỉ người đặt ảnh mới gỡ được ảnh này"); model without member photo → 404.
+- The model goes back to no image (`imageKind: null`), `image_checked_at = NULL` (due again) and is queued for the automatic lookup with priority. 200 → the model DTO.
+- The same reset happens when a member's account row is deleted (DB trigger on `model_user_images`).
+
+### POST /bikes/:id/photos/:photoId/use-as-model-image (auth)
+- Bike must be the caller's (404); the bike must be linked to a catalog model (400 "Xe này chưa gắn với mẫu xe trong danh mục"); the photo must be the caller's and belong to **that bike**: kind `bike` (cover) of the bike, or `before`/`after` of one of its notes (part photos and receipts are never published) — else 404. Same rules as the upload (409 for official/Wikimedia, rate limit, processing/stripping from the stored photo bytes).
+- 200 → `{ model: Model, bike: Bike }`.
+
+### GET /catalog/models/:id/image?w=…
+- Unchanged contract (v1.5). For `imageKind = "user"` it resizes from the stored bytes (no network), uses the same `image_cache` (`source_url` = the marker, so a new upload invalidates old copies), same Cache-Control/ETag rules.
+
+### Automated sources never overwrite a member photo
+- Wikimedia queue (found **and** "no image" results): `WHERE image_kind IS DISTINCT FROM 'official' AND image_kind IS DISTINCT FROM 'user'`.
+- Official crawler matching: models with `image_kind = 'user'` are skipped and the UPDATE is guarded by `image_kind IS DISTINCT FROM 'user'`.
+
+### Web
+- Catalog list (Thêm xe): a model without image shows a dashed **"Ảnh mẫu"** tile (camera) in place of the thumbnail → file picker (`accept="image/*"`, gallery or camera on phones). AddBike hero without image: "Mẫu này chưa có ảnh" + **Thêm ảnh mẫu**, with a note that the photo is shown to all members and GPS info is removed. Upload shows a progress % / bar and a toast; the DTO returned by the server replaces the model in place, so the image appears immediately.
+- Before upload the browser compresses the photo (≤ 1600 px JPEG q0.85, EXIF dropped by the canvas); if the browser cannot decode it, the original file is sent (≤ 10 MB).
+- Member photos show `Ảnh thành viên · <Tên>` and, for my own, a **Gỡ ảnh** link (with confirmation).
+- Garage: a card whose bike has no cover photo and whose model has no image shows **"Thêm ảnh mẫu"**; member model images show a small "Ảnh: <Tên>" label. The bike menu gains *Thêm ảnh mẫu*, *Dùng ảnh xe này làm ảnh mẫu* (bike has a cover photo, model has no image) and *Gỡ ảnh mẫu* (my member photo). Under the bike row, the selected bike shows a strip "<Model> chưa có ảnh mẫu" with **Dùng ảnh xe này làm ảnh mẫu** (or **Thêm ảnh mẫu** without cover), or "Ảnh mẫu của <Model>: Ảnh thành viên · Tên · Gỡ ảnh" for my own.
+- The garage bike menu is now positioned against the viewport (`Menu fixed`), so it is no longer clipped by the horizontally scrolling bike row.

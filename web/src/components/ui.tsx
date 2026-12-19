@@ -261,14 +261,17 @@ export function ConfirmDialog({
 
 /** Small popover menu anchored to a button. */
 export function Menu({
-  label, icon, items, buttonClass = 'icon-btn',
+  label, icon, items, buttonClass = 'icon-btn', fixed,
 }: {
   label: string;
   icon: ReactNode;
   items: { label: string; onClick: () => void; danger?: boolean; icon?: ReactNode }[];
   buttonClass?: string;
+  /** Position the popover against the viewport, so a scrolling/clipping parent (e.g. the bike row) cannot cut it. */
+  fixed?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; right?: number; left?: number } | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const menuId = useId();
   useEffect(() => {
@@ -279,12 +282,19 @@ export function Menu({
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
     document.addEventListener('mousedown', onDoc);
     document.addEventListener('keydown', onKey);
+    const close = () => setOpen(false);
+    if (fixed) {
+      window.addEventListener('scroll', close, true);
+      window.addEventListener('resize', close);
+    }
     window.setTimeout(() => wrap.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus(), 0);
     return () => {
       document.removeEventListener('mousedown', onDoc);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
     };
-  }, [open]);
+  }, [open, fixed]);
   return (
     <div className="menu-wrap" ref={wrap}>
       <button
@@ -294,12 +304,28 @@ export function Menu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          if (!open && fixed) {
+            const r = wrap.current?.getBoundingClientRect();
+            // Anchor to the button's right edge, or to the screen's left edge when there is no room for the menu.
+            if (r) setPos(r.right < 300 ? { top: r.bottom + 6, left: 8 } : { top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
+          }
+          setOpen((o) => !o);
+        }}
       >
         {icon}
       </button>
       {open && (
-        <div className="menu" role="menu" id={menuId}>
+        <div
+          className="menu"
+          role="menu"
+          id={menuId}
+          style={
+            fixed && pos
+              ? { position: 'fixed', top: pos.top, right: pos.right ?? 'auto', left: pos.left ?? 'auto', zIndex: 60, maxWidth: 'calc(100vw - 16px)' }
+              : undefined
+          }
+        >
           {items.map((it) => (
             <button
               key={it.label}

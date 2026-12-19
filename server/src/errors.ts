@@ -1,6 +1,7 @@
 export type ErrorCode =
   | 'validation'
   | 'unauthorized'
+  | 'forbidden'
   | 'not_found'
   | 'conflict'
   | 'too_large'

@@ -40,7 +40,8 @@ const MAX_PENDING_JOBS = 64;
 sharp.cache(false);
 sharp.concurrency(1);
 
-export type SourceKind = 'official' | 'wikimedia';
+/** v1.6: 'user' = a member's sample photo stored in model_user_images (never fetched over the network). */
+export type SourceKind = 'official' | 'wikimedia' | 'user';
 /** Fetch the original bytes of a validated source URL (throws on any failure). */
 export type SourceFetch = (url: string, kind: SourceKind, maxBytes: number) => Promise<Buffer>;
 
@@ -90,12 +91,17 @@ export function validateSource(
   brandSlug: string,
   sources: OfficialSource[] = OFFICIAL_SOURCES,
 ): SourceKind | null {
+  if (kind === 'user') return isMemberMarker(url) ? 'user' : null;
   if (kind === 'official') {
     const src = sources.find((s) => slugKey(s.brand) === brandSlug);
     return src && cleanOfficialImageUrl(url, src) === url ? 'official' : null;
   }
   return cleanImageUrl(url) ? 'wikimedia' : null;
 }
+
+/** v1.6: internal image_url of a member photo: "member:<model id>:<token>" (new token per upload). */
+export const MEMBER_MARKER_RE = /^member:[0-9a-f-]{36}:[0-9a-f]{16,64}$/;
+export const isMemberMarker = (url: string | null | undefined): boolean => !!url && MEMBER_MARKER_RE.test(url);
 
 export interface ImageThumbsOptions {
   fetchSource: SourceFetch;
@@ -182,7 +188,7 @@ export class ImageThumbs {
     } catch (e) {
       this.stats.failures++;
       this.negative.set(`${modelId}|${url}`, this.now() + (this.opts.negativeTtlMs ?? NEGATIVE_TTL_MS));
-      this.log.warn(`[thumbs] ${new URL(url).host}: ${(e as Error).message}`);
+      this.log.warn(`[thumbs] ${kind === 'user' ? 'member image' : new URL(url).host}: ${(e as Error).message}`);
       throw new ThumbError(502, 'image_unavailable', 'Không tải được ảnh gốc, thử lại sau');
     } finally {
       this.release();
@@ -199,6 +205,16 @@ export class ImageThumbs {
       this.log.warn(`[thumbs] cache write failed: ${String(e)}`); // still serve the image
     }
     return { bytes, etag, version: imageVersion(url) };
+  }
+
+  /** v1.6: run other sharp work (member uploads) in the same 2-slot semaphore as thumbnail jobs. */
+  async withSlot<T>(fn: () => Promise<T>): Promise<T> {
+    await this.acquire();
+    try {
+      return await fn();
+    } finally {
+      this.release();
+    }
   }
 
   private acquire(): Promise<void> {
@@ -224,8 +240,7 @@ export class ImageThumbs {
     let p = this.originals.get(url);
     if (!p) {
       this.stats.fetches++;
-      p = this.opts
-        .fetchSource(url, kind, this.opts.maxSourceBytes ?? MAX_SOURCE_BYTES)
+      p = (kind === 'user' ? this.memberBytes(url) : this.opts.fetchSource(url, kind, this.opts.maxSourceBytes ?? MAX_SOURCE_BYTES))
         .then((b) => {
           if (this.memo.size >= ORIGINAL_MEMO_MAX) this.memo.delete(this.memo.keys().next().value!);
           this.memo.set(url, { at: this.now(), bytes: b });
@@ -239,6 +254,15 @@ export class ImageThumbs {
       this.originals.set(url, p);
     }
     return p;
+  }
+
+  /** v1.6: a member photo is resized from the bytes stored in Postgres (no external fetch). */
+  private async memberBytes(marker: string): Promise<Buffer> {
+    const [r] = await this.sql<{ bytes: Buffer }[]>`
+      SELECT u.bytes FROM model_user_images u JOIN catalog_models m ON m.id = u.model_id
+      WHERE m.image_url = ${marker} AND m.image_kind = 'user'`;
+    if (!r) throw new Error('member image missing');
+    return Buffer.from(r.bytes);
   }
 
   /** Drop least-recently-used rows until the cache fits the size cap. */

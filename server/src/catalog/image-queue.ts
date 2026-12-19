@@ -409,14 +409,14 @@ export class ImageQueue {
       await this.sql`
         UPDATE catalog_models SET image_url = ${img.imageUrl}, image_credit = ${img.imageCredit},
           image_source_url = ${img.imageSourceUrl}, image_kind = 'wikimedia', image_checked_at = now()
-        WHERE id = ${id} AND image_kind IS DISTINCT FROM 'official'`;
+        WHERE id = ${id} AND image_kind IS DISTINCT FROM 'official' AND image_kind IS DISTINCT FROM 'user'`;
       this.opts.onFound?.(id);
     } else {
       this.stats.missing++;
       await this.sql`
         UPDATE catalog_models SET image_url = NULL, image_credit = NULL, image_source_url = NULL, image_kind = NULL,
           image_checked_at = now()
-        WHERE id = ${id} AND image_kind IS DISTINCT FROM 'official'`;
+        WHERE id = ${id} AND image_kind IS DISTINCT FROM 'official' AND image_kind IS DISTINCT FROM 'user'`;
     }
   }
 }

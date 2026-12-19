@@ -28,7 +28,11 @@ const BikesQuery = z.object({ style: styleEnum.optional() });
 
 /** Bike columns + note count + the linked catalog model's image. */
 const BIKE_SELECT = `b.*, (SELECT count(*) FROM notes n WHERE n.bike_id = b.id) AS note_count,
-  (SELECT m.image_url FROM catalog_models m WHERE m.id = b.model_id) AS model_image_url`;
+  (SELECT m.image_url FROM catalog_models m WHERE m.id = b.model_id) AS model_image_url,
+  (SELECT m.image_kind FROM catalog_models m WHERE m.id = b.model_id) AS model_image_kind,
+  (SELECT m.image_credit FROM catalog_models m WHERE m.id = b.model_id) AS model_image_credit,
+  EXISTS (SELECT 1 FROM model_user_images u JOIN catalog_models m ON m.id = u.model_id
+          WHERE u.model_id = b.model_id AND u.user_id = b.owner_id AND m.image_kind = 'user') AS model_image_by_me`;
 
 export async function getBike(sql: Sql, ownerId: string, id: string): Promise<BikeRow | undefined> {
   const [row] = await sql<BikeRow[]>`

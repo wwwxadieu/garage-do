@@ -679,12 +679,15 @@ export class OfficialImages {
     const ids: string[] = [];
     for (const m of models) {
       const hit = matchOfficial(src.brand, m.name, products);
+      // v1.6: a member's sample photo is never replaced by an automated source.
+      if (m.image_kind === 'user') continue;
       if (!hit?.imageUrl || (m.image_kind === 'official' && m.image_url === hit.imageUrl)) continue;
       const img: ModelImage = { imageUrl: hit.imageUrl, imageCredit: src.credit, imageSourceUrl: hit.url };
-      await this.sql`
+      const res = await this.sql`
         UPDATE catalog_models SET image_url = ${img.imageUrl}, image_credit = ${img.imageCredit},
           image_source_url = ${img.imageSourceUrl}, image_kind = 'official', image_checked_at = now()
-        WHERE id = ${m.id}`;
+        WHERE id = ${m.id} AND image_kind IS DISTINCT FROM 'user'`;
+      if (!res.count) continue; // a member set a photo meanwhile
       changed++;
       ids.push(m.id);
     }

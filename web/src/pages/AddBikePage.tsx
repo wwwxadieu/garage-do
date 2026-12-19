@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
 import { useGarage } from '../lib/garage';
 import { relative, STYLES } from '../lib/format';
 import type { BikeModel, BikeStyle, Brand, CatalogStatus, StyleCount } from '../lib/types';
-import { IconBack, IconBike, IconGlobe, IconRefresh, IconSearch } from '../components/Icons';
+import { IconBack, IconBike, IconCamera, IconGlobe, IconRefresh, IconSearch } from '../components/Icons';
+import { MemberCredit, SampleThumbButton, UploadBar, modelHasImage, useModelImage } from '../components/ModelImage';
 import { ExtImage, StyleChips, StyleTag } from '../components/BikeStyle';
 import { useToast } from '../components/Toast';
 import { EmptyBox, ErrorBox, Spinner } from '../components/ui';
@@ -52,6 +53,17 @@ export default function AddBikePage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const panelRef = useRef<HTMLElement>(null);
+
+  // v1.6: a member photo just set/removed → update the list and the hero in place (no refetch).
+  const onModelChanged = useCallback(
+    (m: BikeModel) => {
+      setModels((list) => list?.map((x) => (x.id === m.id ? m : x)) ?? list);
+      setSelected((s) => (s?.id === m.id ? m : s));
+      void reloadBikes(); // garage cards of bikes on this model
+    },
+    [reloadBikes],
+  );
+  const sample = useModelImage(onModelChanged);
 
   useEffect(() => {
     api.catalogStatus().then(setStatus).catch(() => undefined);
@@ -203,8 +215,9 @@ export default function AddBikePage() {
         {models?.map((m) => {
           const on = selected?.id === m.id;
           const meta = [brandId ? null : m.brandName, m.years].filter(Boolean).join(' · ');
+          const noImage = !modelHasImage(m);
           return (
-            <div role="listitem" key={m.id}>
+            <div role="listitem" key={m.id} className="model-item">
               <button type="button" className={`model-row${on ? ' active' : ''}`} aria-pressed={on} onClick={() => pick(m)}>
                 <span className="model-thumb">
                   <ExtImage
@@ -224,6 +237,14 @@ export default function AddBikePage() {
                 </div>
                 {m.cc != null && <span className="mono muted small">{m.cc}cc</span>}
               </button>
+              {noImage && (
+                <SampleThumbButton
+                  name={`${m.brandName} ${m.name}`}
+                  busy={sample.busyId === m.id}
+                  pct={sample.pct}
+                  onClick={() => sample.upload(m.id)}
+                />
+              )}
             </div>
           );
         })}
@@ -245,8 +266,37 @@ export default function AddBikePage() {
                   fallback={<BikeArtBig />}
                 />
                 <StyleTag style={selected.style} className="model-hero-tag" />
+                {!modelHasImage(selected) && (
+                  <div className="hero-sample">
+                    {sample.busyId === selected.id ? (
+                      <>
+                        <span className="small">Đang tải ảnh… {sample.pct}%</span>
+                        <UploadBar pct={sample.pct} />
+                      </>
+                    ) : (
+                      <>
+                        <span className="small muted">Mẫu này chưa có ảnh</span>
+                        <button type="button" className="btn btn-sm btn-secondary sample-cta" onClick={() => sample.upload(selected.id)}>
+                          <IconCamera size={16} /> Thêm ảnh mẫu
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
-              {selected.imageUrl && (
+              {!modelHasImage(selected) && (
+                <p className="muted xsmall hero-hint">Ảnh bạn đặt sẽ hiện cho mọi thành viên Garage Độ. Ảnh được nén và xoá thông tin vị trí (GPS) trước khi lưu.</p>
+              )}
+              {selected.imageKind === 'user' && modelHasImage(selected) && (
+                <figcaption className="muted xsmall">
+                  <MemberCredit
+                    credit={selected.imageCredit}
+                    mine={selected.imageUploadedByMe}
+                    onRemove={() => sample.askRemove(selected.id, `${selected.brandName} ${selected.name}`)}
+                  />
+                </figcaption>
+              )}
+              {selected.imageUrl && selected.imageKind !== 'user' && (
                 <figcaption className="muted xsmall">
                   {selected.imageKind === 'official' ? (
                     <>
@@ -322,6 +372,7 @@ export default function AddBikePage() {
         Không thấy model?{' '}
         <button type="button" className="btn-link strong" onClick={startManual}>Nhập tay tên xe</button>
       </p>
+      {sample.dialog}
     </div>
   );
 }

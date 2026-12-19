@@ -812,3 +812,49 @@ label:focus-within:has(> .sr-only:focus-visible) {
 .legal-group:last-child { padding-bottom: 0; }
 .rule-line { display: flex; flex-direction: column; gap: 2px; }
 .rule-line .link { display: inline-flex; align-items: center; gap: 2px; }
+
+/* v1.6 — member sample photos ("Ảnh mẫu do thành viên đặt") */
+.model-item { position: relative; }
+.sample-thumb-btn {
+  position: absolute; left: 14px; top: 50%; transform: translateY(-50%);
+  width: 64px; height: 48px; border-radius: 8px; padding: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  background: linear-gradient(rgba(255, 107, 26, 0.08), rgba(255, 107, 26, 0.08)), var(--surface2); color: var(--primary-soft);
+  border: 1.5px dashed rgba(255, 107, 26, 0.6);
+  font-size: 11px; font-weight: 600; line-height: 1.1;
+}
+.sample-thumb-btn:hover:not(:disabled) { background: linear-gradient(rgba(255, 107, 26, 0.16), rgba(255, 107, 26, 0.16)), var(--surface2); border-color: var(--primary); }
+.sample-thumb-btn.busy { border-style: solid; color: var(--text); }
+.hero-sample {
+  position: absolute; left: 10px; right: 10px; bottom: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: 10px; background: rgba(14, 15, 17, 0.82);
+}
+.hero-sample .upload-bar { flex-basis: 100%; }
+.sample-cta { border-color: rgba(255, 107, 26, 0.6); color: var(--primary-soft); }
+.sample-cta:hover:not(:disabled) { border-color: var(--primary); color: var(--text); }
+.hero-hint { margin: 0; }
+.upload-bar { display: block; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 6px; }
+.upload-bar > span { display: block; height: 100%; background: var(--primary); transition: width .2s; }
+.member-credit { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 2px; }
+.credit-remove { min-height: 24px; font-size: inherit; }
+.bike-art { position: relative; }
+.bike-art-credit {
+  position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px);
+  padding: 1px 6px; border-radius: 6px; background: rgba(14, 15, 17, 0.78); color: var(--text-2);
+  font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
+.bike-art-progress { position: absolute; left: 8px; right: 8px; bottom: 8px; }
+.bike-sample-add {
+  position: absolute; left: 20px; top: 64px; height: 28px; padding: 0 10px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 5px;
+  background: rgba(14, 15, 17, 0.88); color: var(--primary-soft);
+  border: 1.5px dashed rgba(255, 107, 26, 0.7); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.bike-sample-add:hover { border-color: var(--primary); color: var(--text); }
+.sample-strip {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px dashed var(--line-strong);
+}
+.sample-strip .btn { flex-shrink: 0; }
+@media (max-width: 520px) { .sample-strip .btn { width: 100%; } }

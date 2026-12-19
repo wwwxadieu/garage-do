@@ -169,6 +169,46 @@ export const api = {
     fd.append('file', file, 'photo.jpg');
     return json<Photo>('POST', '/photos', fd);
   },
+  // v1.6 member sample photos for catalog models
+  /** multipart upload with progress (fetch cannot report upload progress → XHR). */
+  uploadModelImage: (modelId: string, file: Blob, onProgress?: (pct: number) => void) =>
+    new Promise<BikeModel>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE}/catalog/models/${modelId}/image`);
+      xhr.setRequestHeader('Accept', 'application/json');
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+      };
+      xhr.onerror = () => reject(new ApiError(0, 'network', fallbackMessage(0)));
+      xhr.onload = () => {
+        let j: { error?: { code?: string; message?: string } } | null = null;
+        try {
+          j = JSON.parse(xhr.responseText);
+        } catch {
+          /* not JSON */
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && j) {
+          onProgress?.(100);
+          resolve(j as unknown as BikeModel);
+          return;
+        }
+        if (xhr.status === 401 && token) {
+          setToken(null);
+          onUnauthorized?.();
+        }
+        const status = xhr.status;
+        const msg = j?.error?.message || (status === 413 ? 'Ảnh quá lớn (tối đa 10 MB).' : fallbackMessage(status));
+        reject(new ApiError(status, j?.error?.code || 'internal', msg));
+      };
+      const fd = new FormData();
+      fd.append('file', file, file instanceof File ? file.name : 'photo.jpg');
+      xhr.send(fd);
+    }),
+  removeModelImage: (modelId: string) => json<BikeModel>('DELETE', `/catalog/models/${modelId}/image`),
+  useBikePhotoAsModelImage: (bikeId: string, photoId: string) =>
+    json<{ model: BikeModel; bike: Bike }>('POST', `/bikes/${bikeId}/photos/${photoId}/use-as-model-image`),
+
   photoBlob: async (id: string) => (await raw('GET', `/photos/${id}`)).blob(),
   deletePhoto: (id: string) => json<void>('DELETE', `/photos/${id}`),
 };

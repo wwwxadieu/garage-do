@@ -50,11 +50,15 @@ export interface BikeModel {
   imageUrl: string | null;
   imageCredit: string | null;
   imageSourceUrl: string | null;
-  /** v1.4: 'official' = manufacturer's site, 'wikimedia', or null (no image). */
-  imageKind?: 'official' | 'wikimedia' | null;
+  /** v1.4: 'official' = manufacturer's site, 'wikimedia', v1.6 'user' = member's sample photo, or null (no image). */
+  imageKind?: ImageKind | null;
   /** v1.5: "/catalog/models/:id/image?v=…" — append &w=320|640|960 (compressed WebP). */
   imageApiUrl?: string | null;
+  /** v1.6: true when the current member photo was set by me (I may remove it). */
+  imageUploadedByMe?: boolean;
 }
+
+export type ImageKind = 'official' | 'wikimedia' | 'user';
 
 export interface Bike {
   id: string;
@@ -69,6 +73,10 @@ export interface Bike {
   modelImageUrl: string | null;
   /** v1.5: compressed WebP of the model image (append &w=…). */
   modelImageApiUrl?: string | null;
+  /** v1.6: kind / credit of the linked model's image; true when its member photo is mine. */
+  modelImageKind?: ImageKind | null;
+  modelImageCredit?: string | null;
+  modelImageUploadedByMe?: boolean;
   noteCount: number;
   createdAt: string;
   updatedAt: string;

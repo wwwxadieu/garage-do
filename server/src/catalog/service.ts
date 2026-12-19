@@ -22,6 +22,8 @@ export interface CatalogStatus {
   imageChecked: number;
   /** v1.4: models whose image comes from the manufacturer's site. */
   officialImageCount: number;
+  /** v1.6: models whose image is a member's sample photo. */
+  userImageCount: number;
 }
 
 /** Dedupe key for a model inside a brand: ignores case, diacritics, punctuation and a leading brand word. */
@@ -107,12 +109,13 @@ export class CatalogService {
       SELECT
         (SELECT value FROM catalog_meta WHERE key = 'updated_at') AS updated_at,
         (SELECT value FROM catalog_meta WHERE key = 'source') AS source`;
-    const [counts] = await this.sql<{ brands: number; models: number; images: number; checked: number; official: number }[]>`
+    const [counts] = await this.sql<{ brands: number; models: number; images: number; checked: number; official: number; member: number }[]>`
       SELECT (SELECT count(*) FROM catalog_brands) AS brands,
              (SELECT count(*) FROM catalog_models) AS models,
              (SELECT count(*) FROM catalog_models WHERE image_url IS NOT NULL) AS images,
              (SELECT count(*) FROM catalog_models WHERE image_checked_at IS NOT NULL) AS checked,
-             (SELECT count(*) FROM catalog_models WHERE image_kind = 'official') AS official`;
+             (SELECT count(*) FROM catalog_models WHERE image_kind = 'official') AS official,
+             (SELECT count(*) FROM catalog_models WHERE image_kind = 'user') AS member`;
     return {
       updatedAt: meta?.updated_at ?? null,
       source: meta?.source ?? 'seed',
@@ -121,6 +124,7 @@ export class CatalogService {
       imageCount: Number(counts.images),
       imageChecked: Number(counts.checked),
       officialImageCount: Number(counts.official),
+      userImageCount: Number(counts.member),
     };
   }
 
@@ -202,6 +206,11 @@ export class CatalogService {
       const r = await this.images.resetOldMisses();
       if (r) this.log.info(`[images] ${r} models without image will be checked again (new lookup)`);
     }
+  }
+
+  /** v1.6: pre-make the 320/640 variants of these models in the background (if warm-up is enabled). */
+  warmThumbs(ids: string[]): void {
+    if (this.opts.thumbWarm ?? this.opts.images ?? this.opts.live) this.thumbs.warm(ids);
   }
 
   /** Background sweep over every model still due (seed → popular brands → rest). */

@@ -29,6 +29,41 @@ interface ModelRow {
   image_source_url: string | null;
   image_kind: string | null;
   image_due: boolean;
+  uploaded_by_me: boolean | null;
+}
+
+/** Model columns for DTOs; `userId` decides imageUploadedByMe. Use with `FROM catalog_models m JOIN catalog_brands b`. */
+export const modelColumns = (sql: Sql, userId: string) => sql`
+  m.id, m.brand_id, b.name AS brand_name, m.name, m.type, m.years, m.cc, m.style,
+  m.image_url, m.image_credit, m.image_source_url, m.image_kind,
+  (m.image_checked_at IS NULL
+   OR (m.image_url IS NULL AND m.image_checked_at < now() - make_interval(days => ${IMAGE_RECHECK_DAYS}))) AS image_due,
+  (m.image_kind = 'user' AND EXISTS (
+     SELECT 1 FROM model_user_images u WHERE u.model_id = m.id AND u.user_id = ${userId})) AS uploaded_by_me`;
+
+/** API.md model DTO. v1.6: member photos have imageUrl null (no external original) — use imageApiUrl. */
+export const toModel = (r: ModelRow) => ({
+  id: r.id,
+  brandId: r.brand_id,
+  brandName: r.brand_name,
+  name: r.name,
+  type: r.type,
+  years: r.years,
+  cc: r.cc,
+  style: r.style,
+  imageUrl: r.image_kind === 'user' ? null : r.image_url,
+  imageCredit: r.image_credit,
+  imageSourceUrl: r.image_source_url,
+  imageKind: r.image_kind,
+  imageApiUrl: imageApiPath(r.id, r.image_url),
+  imageUploadedByMe: Boolean(r.uploaded_by_me),
+});
+
+export async function getModel(sql: Sql, id: string, userId: string) {
+  const [r] = await sql<ModelRow[]>`
+    SELECT ${modelColumns(sql, userId)}
+    FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id WHERE m.id = ${id}`;
+  return r ? toModel(r) : null;
 }
 
 export const catalogRoutes: FastifyPluginAsync<{ sql: Sql; catalog: CatalogService }> = async (app, { sql, catalog }) => {
@@ -56,10 +91,7 @@ export const catalogRoutes: FastifyPluginAsync<{ sql: Sql; catalog: CatalogServi
     const like = q ? `%${escapeLike(q)}%` : null;
     const style = query.style ?? null;
     const rows = await sql<ModelRow[]>`
-      SELECT m.id, m.brand_id, b.name AS brand_name, m.name, m.type, m.years, m.cc, m.style,
-             m.image_url, m.image_credit, m.image_source_url, m.image_kind,
-             (m.image_checked_at IS NULL
-              OR (m.image_url IS NULL AND m.image_checked_at < now() - make_interval(days => ${IMAGE_RECHECK_DAYS}))) AS image_due
+      SELECT ${modelColumns(sql, req.userId)}
       FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
       WHERE (${brandId}::uuid IS NULL OR m.brand_id = ${brandId}::uuid)
         AND (${like}::text IS NULL OR m.search LIKE ${like}::text)
@@ -69,21 +101,7 @@ export const catalogRoutes: FastifyPluginAsync<{ sql: Sql; catalog: CatalogServi
     // Lazy image lookup for models nobody checked yet — queued, never awaited.
     const due = rows.filter((r) => r.image_due).map((r) => r.id);
     if (due.length) catalog.images.enqueue(due, { priority: true });
-    return rows.map((r) => ({
-      id: r.id,
-      brandId: r.brand_id,
-      brandName: r.brand_name,
-      name: r.name,
-      type: r.type,
-      years: r.years,
-      cc: r.cc,
-      style: r.style,
-      imageUrl: r.image_url,
-      imageCredit: r.image_credit,
-      imageSourceUrl: r.image_source_url,
-      imageKind: r.image_kind,
-      imageApiUrl: imageApiPath(r.id, r.image_url),
-    }));
+    return rows.map(toModel);
   });
 
   app.post('/catalog/refresh', async () => {
