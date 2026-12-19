@@ -46,13 +46,14 @@ jobs:
           if-no-files-found: error
 
       - name: Move latest-debug tag to this commit
+        if: github.ref == 'refs/heads/main'
         working-directory: .
         run: |
           git tag -f latest-debug "${GITHUB_SHA}"
           git push -f origin refs/tags/latest-debug
 
       - name: Publish release latest-debug
-        if: success()
+        if: success() && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-debug
