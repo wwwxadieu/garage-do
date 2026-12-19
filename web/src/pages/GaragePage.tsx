@@ -1,0 +1,228 @@
+import { useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { api, errMsg } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { useGarage } from '../lib/garage';
+import { bikeLabel, moneyShort } from '../lib/format';
+import { downscaleImage, forgetPhoto } from '../lib/photos';
+import { useNotes } from '../lib/useNotes';
+import type { Bike } from '../lib/types';
+import { BikeArt, IconMore, IconPlus, IconSettings } from '../components/Icons';
+import { NoteDetail } from '../components/NoteDetail';
+import { useToast } from '../components/Toast';
+import { AuthImage, Avatar, ConfirmDialog, EmptyBox, ErrorBox, Legend, Menu, NoteCard, Spinner, useIsWide } from '../components/ui';
+
+export default function GaragePage() {
+  const { user } = useAuth();
+  const { bikes, bikesError, stats, selectedBikeId, selectBike, reloadBikes, bumpNotes, reloadStats } = useGarage();
+  const { notes, error, retry } = useNotes(selectedBikeId);
+  const wide = useIsWide();
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<Bike | null>(null);
+  const [busyDelete, setBusyDelete] = useState(false);
+
+  const bike = bikes?.find((b) => b.id === selectedBikeId) ?? null;
+  const paramNote = params.get('note');
+  const selectedNoteId = wide && notes && notes.length ? (notes.some((n) => n.id === paramNote) ? paramNote : notes[0].id) : null;
+
+  const openNote = (id: string) => {
+    if (wide) setParams({ note: id }, { replace: true });
+    else navigate(`/ghi-chu/${id}`);
+  };
+
+  const createNote = async () => {
+    if (!selectedBikeId) {
+      navigate('/them-xe');
+      return;
+    }
+    setCreating(true);
+    try {
+      const n = await api.createNote(selectedBikeId, 'Ghi chú mới');
+      bumpNotes();
+      reloadBikes();
+      openNote(n.id);
+    } catch (e) {
+      toast(errMsg(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const setCover = async (b: Bike, file: File) => {
+    try {
+      const blob = await downscaleImage(file);
+      const old = b.coverPhotoId;
+      await api.uploadPhoto(blob, 'bike', { bikeId: b.id });
+      if (old) forgetPhoto(old);
+      await reloadBikes();
+      toast('Đã đổi ảnh xe');
+    } catch (e) {
+      toast(errMsg(e));
+    }
+  };
+
+  const deleteBike = async () => {
+    if (!deleting) return;
+    setBusyDelete(true);
+    try {
+      await api.deleteBike(deleting.id);
+      setDeleting(null);
+      await reloadBikes();
+      reloadStats();
+      bumpNotes();
+      toast('Đã xoá xe');
+    } catch (e) {
+      toast(errMsg(e));
+    } finally {
+      setBusyDelete(false);
+    }
+  };
+
+  const shortName = bike ? (bike.nickname || bike.modelName).toUpperCase() : '';
+
+  const list = (
+    <div className="page garage">
+      <header className="garage-head">
+        <Avatar name={user?.displayName ?? ''} />
+        <div className="grow min0">
+          <div className="muted small-plus">Garage của</div>
+          <h1 className="h1 break">{(user?.displayName ?? '').toUpperCase()}</h1>
+        </div>
+        <Link to="/tai-khoan" className="icon-btn bordered" aria-label="Sửa hồ sơ">
+          <IconSettings />
+        </Link>
+      </header>
+
+      <div className="stats">
+        <div className="stat"><div className="mono stat-v">{stats?.bikes ?? '–'}</div><div className="muted small-plus">Xe</div></div>
+        <div className="stat"><div className="mono stat-v">{stats?.notes ?? '–'}</div><div className="muted small-plus">Ghi chú</div></div>
+        <div className="stat"><div className="mono stat-v c-primary">{stats ? moneyShort(stats.spent) : '–'}</div><div className="muted small-plus">Đã chi</div></div>
+      </div>
+
+      <section className="stack gap-m">
+        <div className="row between baseline">
+          <h2 className="h2">XE CỦA TÔI</h2>
+          <Link to="/them-xe" className="link strong">+ Thêm xe</Link>
+        </div>
+        {bikesError && <ErrorBox message={bikesError} onRetry={reloadBikes} />}
+        {!bikes && !bikesError && <Spinner />}
+        {bikes && bikes.length === 0 && (
+          <EmptyBox>
+            Garage còn trống. <Link to="/them-xe" className="link strong">Thêm chiếc xe đầu tiên</Link> để bắt đầu ghi chú độ.
+          </EmptyBox>
+        )}
+        {bikes && bikes.length > 0 && (
+          <div className="bike-row">
+            {bikes.map((b) => {
+              const active = b.id === selectedBikeId;
+              const meta = [b.year, b.color, `${b.noteCount} ghi chú`].filter(Boolean).join(' · ');
+              return (
+                <div key={b.id} className={`bike-card${active ? ' active' : ''}`}>
+                  <button type="button" className="bike-select" aria-pressed={active} onClick={() => selectBike(b.id)}>
+                    <div className="bike-art">
+                      {b.coverPhotoId ? <AuthImage id={b.coverPhotoId} alt="" className="bike-img" /> : <BikeArt />}
+                    </div>
+                    <div className="bike-text">
+                      <div className="bike-name">{b.nickname || bikeLabel(b)}</div>
+                      <div className="muted small">{b.nickname ? `${bikeLabel(b)} · ${meta}` : meta}</div>
+                    </div>
+                  </button>
+                  <div className="bike-menu">
+                    <Menu
+                      label={`Thao tác cho ${bikeLabel(b)}`}
+                      icon={<IconMore size={18} />}
+                      buttonClass="icon-btn small-btn"
+                      items={[
+                        {
+                          label: 'Đổi ảnh xe',
+                          onClick: () => {
+                            const inp = document.createElement('input');
+                            inp.type = 'file';
+                            inp.accept = 'image/*';
+                            inp.onchange = () => inp.files?.[0] && setCover(b, inp.files[0]);
+                            inp.click();
+                          },
+                        },
+                        { label: 'Xoá xe', danger: true, onClick: () => setDeleting(b) },
+                      ]}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {bike && (
+        <section className="stack gap-m">
+          <div className="row between baseline gap-s">
+            <h2 className="h2 break min0">GHI CHÚ ĐỘ · {shortName}</h2>
+            <span className="muted small nowrap">Mới sửa gần nhất</span>
+          </div>
+          {error && <ErrorBox message={error} onRetry={retry} />}
+          {!notes && !error && <Spinner />}
+          {notes && notes.length === 0 && <EmptyBox>Chưa có ghi chú độ nào cho xe này. Bấm “Ghi chú mới” để bắt đầu.</EmptyBox>}
+          {notes?.map((n) => (
+            <NoteCard
+              key={n.id}
+              note={n}
+              to={`/ghi-chu/${n.id}`}
+              selected={wide && n.id === selectedNoteId}
+              onSelect={wide ? () => openNote(n.id) : undefined}
+            />
+          ))}
+          {notes && notes.length > 0 && <Legend />}
+          {wide && (
+            <button type="button" className="btn btn-dashed" onClick={createNote} disabled={creating}>
+              <IconPlus size={18} /> Ghi chú mới
+            </button>
+          )}
+        </section>
+      )}
+
+      {!wide && bikes && (
+        <button type="button" className="fab" onClick={createNote} disabled={creating}>
+          <IconPlus size={20} /> {bikes.length ? 'GHI CHÚ MỚI' : 'THÊM XE'}
+        </button>
+      )}
+
+      <ConfirmDialog
+        open={!!deleting}
+        title={`Xoá ${deleting ? deleting.nickname || bikeLabel(deleting) : ''}?`}
+        message="Toàn bộ ghi chú, món đồ và ảnh của xe này sẽ bị xoá vĩnh viễn."
+        confirmLabel="Xoá xe"
+        danger
+        busy={busyDelete}
+        onConfirm={deleteBike}
+        onCancel={() => setDeleting(null)}
+      />
+    </div>
+  );
+
+  if (!wide) return list;
+  return (
+    <div className="split">
+      <div className="split-list">{list}</div>
+      <div className="split-detail">
+        {selectedNoteId ? (
+          <NoteDetail
+            key={selectedNoteId}
+            noteId={selectedNoteId}
+            embedded
+            onDeleted={() => setParams({}, { replace: true })}
+            onDuplicated={(id) => setParams({ note: id }, { replace: true })}
+          />
+        ) : (
+          <div className="split-empty">
+            <BikeArt />
+            <p>{bikes && bikes.length === 0 ? 'Thêm xe để bắt đầu ghi chú gói độ.' : 'Chọn hoặc tạo một ghi chú để xem chi tiết.'}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

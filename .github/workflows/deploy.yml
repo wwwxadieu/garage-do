@@ -1,0 +1,57 @@
+name: Deploy Railway
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - "web/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: railway-deploy
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.f.outputs.server }}
+      web: ${{ steps.f.outputs.web }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: f
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "server=true" >> $GITHUB_OUTPUT; echo "web=true" >> $GITHUB_OUTPUT; exit 0
+          fi
+          CHANGED=$(git diff --name-only HEAD~1 HEAD || true)
+          echo "$CHANGED" | grep -qE '^(server/|\.github/workflows/deploy\.yml)' && echo "server=true" >> $GITHUB_OUTPUT || echo "server=false" >> $GITHUB_OUTPUT
+          echo "$CHANGED" | grep -qE '^(web/|\.github/workflows/deploy\.yml)' && echo "web=true" >> $GITHUB_OUTPUT || echo "web=false" >> $GITHUB_OUTPUT
+
+  deploy:
+    needs: changes
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: api
+            dir: server
+          - service: web
+            dir: web
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ (matrix.service == 'api' && needs.changes.outputs.server == 'true') || (matrix.service == 'web' && needs.changes.outputs.web == 'true') }}
+      - name: Deploy ${{ matrix.service }}
+        if: ${{ (matrix.service == 'api' && needs.changes.outputs.server == 'true') || (matrix.service == 'web' && needs.changes.outputs.web == 'true') }}
+        working-directory: ${{ matrix.dir }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ]; then echo "::error::Thiếu secret RAILWAY_TOKEN"; exit 1; fi
+          npm i -g @railway/cli
+          railway up --service ${{ matrix.service }} --ci

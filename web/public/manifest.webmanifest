@@ -1,0 +1,14 @@
+{
+  "name": "Garage Độ",
+  "short_name": "Garage Độ",
+  "description": "Sổ tay ghi chú gói độ xe máy",
+  "lang": "vi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0E0F11",
+  "theme_color": "#0E0F11",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

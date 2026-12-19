@@ -1,0 +1,253 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { api, errMsg } from '../lib/api';
+import { useGarage } from '../lib/garage';
+import { relative } from '../lib/format';
+import type { BikeModel, Brand, CatalogStatus } from '../lib/types';
+import { IconBack, IconGlobe, IconRefresh, IconSearch } from '../components/Icons';
+import { useToast } from '../components/Toast';
+import { EmptyBox, ErrorBox, Spinner } from '../components/ui';
+
+const THIS_YEAR = new Date().getFullYear();
+const BRAND_PREVIEW = 12;
+
+function yearOptions(years: string | null | undefined): number[] {
+  let from = THIS_YEAR - 30;
+  let to = THIS_YEAR + 1;
+  const m = years?.match(/(\d{4})\s*[–-]\s*(\d{4}|nay)?/i);
+  if (m) {
+    from = parseInt(m[1], 10);
+    if (m[2] && /^\d{4}$/.test(m[2])) to = parseInt(m[2], 10);
+  }
+  const out: number[] = [];
+  for (let y = to; y >= from; y--) out.push(y);
+  return out;
+}
+
+export default function AddBikePage() {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const { reloadBikes, selectBike, reloadStats, bikes } = useGarage();
+
+  const [status, setStatus] = useState<CatalogStatus | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [brands, setBrands] = useState<Brand[] | null>(null);
+  const [showAllBrands, setShowAllBrands] = useState(false);
+  const [brandId, setBrandId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [models, setModels] = useState<BikeModel[] | null>(null);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<BikeModel | null>(null);
+  const [manual, setManual] = useState(false);
+  const [mBrand, setMBrand] = useState('');
+  const [mModel, setMModel] = useState('');
+  const [year, setYear] = useState<string>('');
+  const [color, setColor] = useState('');
+  const [nickname, setNickname] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const panelRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    api.catalogStatus().then(setStatus).catch(() => undefined);
+    api.brands().then(setBrands).catch((e) => setModelsError(errMsg(e)));
+  }, [tick]);
+
+  useEffect(() => {
+    let alive = true;
+    const t = window.setTimeout(() => {
+      setModels(null);
+      api
+        .models(brandId ?? undefined, query.trim() || undefined)
+        .then((m) => {
+          if (!alive) return;
+          setModels(m);
+          setModelsError(null);
+        })
+        .catch((e) => alive && setModelsError(errMsg(e)));
+    }, query ? 300 : 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [brandId, query, tick]);
+
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      const s = await api.refreshCatalog();
+      setStatus(s);
+      toast(`Đã cập nhật: ${s.brandCount} hãng, ${s.modelCount} model`);
+      setTick((t) => t + 1);
+    } catch (e) {
+      toast(errMsg(e));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const pick = (m: BikeModel) => {
+    setSelected(m);
+    setManual(false);
+    setYear('');
+    setFormError(null);
+    window.setTimeout(() => {
+      if (window.matchMedia('(max-width: 1023px)').matches) panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 50);
+  };
+
+  const startManual = () => {
+    setManual(true);
+    setSelected(null);
+    setFormError(null);
+    const b = brands?.find((x) => x.id === brandId);
+    if (b && !mBrand) setMBrand(b.name);
+    window.setTimeout(() => panelRef.current?.querySelector<HTMLInputElement>('input')?.focus(), 50);
+  };
+
+  const years = useMemo(() => yearOptions(selected?.years), [selected]);
+  const visibleBrands = brands ? (showAllBrands ? brands : brands.slice(0, BRAND_PREVIEW)) : [];
+  const hasSelection = manual || !!selected;
+  const selName = manual ? `${mBrand} ${mModel}`.trim() : selected ? `${selected.brandName} ${selected.name}` : '';
+
+  const submit = async () => {
+    setFormError(null);
+    const brandName = manual ? mBrand.trim() : selected?.brandName ?? '';
+    const modelName = manual ? mModel.trim() : selected?.name ?? '';
+    if (!brandName || !modelName) {
+      setFormError(manual ? 'Nhập hãng và tên xe.' : 'Chọn một model trong danh sách hoặc nhập tay.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const b = await api.createBike({
+        brandName,
+        modelName,
+        modelId: manual ? null : selected?.id ?? null,
+        year: year ? parseInt(year, 10) : null,
+        color: color.trim() || null,
+        nickname: nickname.trim() || null,
+      });
+      await reloadBikes();
+      reloadStats();
+      selectBike(b.id);
+      toast(`Đã thêm ${brandName} ${modelName} vào garage`);
+      navigate('/');
+    } catch (e) {
+      setFormError(errMsg(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="page page-narrow add-bike">
+      <header className="row gap-s align-center">
+        {bikes && bikes.length > 0 && (
+          <button type="button" className="icon-btn" aria-label="Quay lại" onClick={() => navigate(-1)}>
+            <IconBack />
+          </button>
+        )}
+        <h1 className="h1-sm">THÊM XE VÀO GARAGE</h1>
+      </header>
+
+      <label className="search">
+        <span className="sr-only">Tìm model xe</span>
+        <IconSearch size={20} />
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Tìm: Exciter, Winner, SH, Z900…" />
+      </label>
+
+      <div className="catalog-status">
+        <IconGlobe size={14} className="c-bought" />
+        <span className="grow">
+          Hãng &amp; model cập nhật từ internet · {status ? (status.updatedAt ? relative(status.updatedAt) : 'chưa cập nhật') : '…'}
+          {status && <span className="muted"> · {status.brandCount} hãng, {status.modelCount} model</span>}
+        </span>
+        <button type="button" className={`icon-btn bordered${refreshing ? ' spinning' : ''}`} aria-label="Cập nhật danh sách" onClick={refresh} disabled={refreshing}>
+          <IconRefresh size={18} />
+        </button>
+      </div>
+
+      <div className="chips" role="group" aria-label="Lọc theo hãng">
+        <button type="button" className={`chip${brandId === null ? ' on' : ''}`} aria-pressed={brandId === null} onClick={() => setBrandId(null)}>Tất cả</button>
+        {visibleBrands.map((b) => (
+          <button key={b.id} type="button" className={`chip${brandId === b.id ? ' on' : ''}`} aria-pressed={brandId === b.id} onClick={() => setBrandId(b.id)}>
+            {b.name}
+          </button>
+        ))}
+        {brands && brands.length > BRAND_PREVIEW && (
+          <button type="button" className="chip dashed" onClick={() => setShowAllBrands((s) => !s)} aria-expanded={showAllBrands}>
+            {showAllBrands ? 'Thu gọn' : `+${brands.length - BRAND_PREVIEW} hãng`}
+          </button>
+        )}
+      </div>
+
+      <div className="model-list" role="list">
+        {modelsError && <ErrorBox message={modelsError} onRetry={() => setTick((t) => t + 1)} />}
+        {!models && !modelsError && <Spinner />}
+        {models && models.length === 0 && <EmptyBox>Không thấy model phù hợp. Thử từ khoá khác hoặc nhập tay bên dưới.</EmptyBox>}
+        {models?.map((m) => {
+          const on = selected?.id === m.id;
+          const meta = [brandId ? null : m.brandName, m.type, m.years].filter(Boolean).join(' · ');
+          return (
+            <div role="listitem" key={m.id}>
+              <button type="button" className={`model-row${on ? ' active' : ''}`} aria-pressed={on} onClick={() => pick(m)}>
+                <div className="grow min0">
+                  <div className="strong">{m.name}</div>
+                  {meta && <div className="muted small">{meta}</div>}
+                </div>
+                {m.cc != null && <span className="mono muted small">{m.cc}cc</span>}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {hasSelection && (
+        <section className="card stack gap-m select-panel" ref={panelRef} aria-label="Thông tin xe">
+          <div className="eyebrow c-primary">{manual ? 'NHẬP TAY' : 'ĐÃ CHỌN'}{selName ? ` · ${selName.toUpperCase()}` : ''}</div>
+          {manual && (
+            <div className="grid-2">
+              <label className="field">
+                Hãng
+                <input type="text" list="brand-list" value={mBrand} onChange={(e) => setMBrand(e.target.value)} placeholder="VD: Honda" maxLength={60} />
+                <datalist id="brand-list">{brands?.map((b) => <option key={b.id} value={b.name} />)}</datalist>
+              </label>
+              <label className="field">
+                Tên xe / model
+                <input type="text" value={mModel} onChange={(e) => setMModel(e.target.value)} placeholder="VD: Winner X" maxLength={80} />
+              </label>
+            </div>
+          )}
+          <div className="grid-2">
+            <label className="field">
+              Đời xe
+              <select value={year} onChange={(e) => setYear(e.target.value)} className="mono-input dark-input">
+                <option value="">Không rõ</option>
+                {years.map((y) => <option key={y} value={y}>{y}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              Màu gốc
+              <input type="text" className="dark-input" value={color} onChange={(e) => setColor(e.target.value)} placeholder="VD: Xanh GP" maxLength={40} />
+            </label>
+          </div>
+          <label className="field">
+            Tên gọi riêng (tuỳ chọn)
+            <input type="text" className="dark-input" value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="VD: Bé Xanh" maxLength={40} />
+          </label>
+        </section>
+      )}
+
+      {formError && <ErrorBox message={formError} />}
+      <button type="button" className="btn btn-primary btn-xl" onClick={submit} disabled={saving || !hasSelection}>
+        {saving ? 'ĐANG THÊM…' : 'THÊM VÀO GARAGE'}
+      </button>
+      <p className="center muted small-plus">
+        Không thấy model?{' '}
+        <button type="button" className="btn-link strong" onClick={startManual}>Nhập tay tên xe</button>
+      </p>
+    </div>
+  );
+}
