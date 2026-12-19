@@ -27,6 +27,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -150,19 +154,29 @@ fun MoneyText(value: Long, modifier: Modifier = Modifier, large: Boolean = false
     )
 }
 
-/** Photo from our server (auth header added by the shared OkHttp client) or a bike placeholder. */
+/**
+ * Photo from our server (auth header added by the shared OkHttp client only for our host) or an
+ * external model image (Wikimedia, no auth). Falls back to the bike line icon on null URL or load error.
+ */
 @Composable
-fun BikePhoto(url: String?, modifier: Modifier = Modifier, iconSize: Dp = 40.dp) {
+fun BikePhoto(
+    url: String?,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 40.dp,
+    contentDescription: String? = null,
+) {
+    var failed by remember(url) { mutableStateOf(false) }
     Box(
         modifier = modifier.background(GarageColors.SurfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        if (url != null) {
+        if (url != null && !failed) {
             AsyncImage(
                 model = url,
-                contentDescription = null,
+                contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                onError = { failed = true },
             )
         } else {
             Icon(

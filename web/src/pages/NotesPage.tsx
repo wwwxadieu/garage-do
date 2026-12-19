@@ -7,6 +7,7 @@ import { useNotes } from '../lib/useNotes';
 import { BikeArt, IconPlus, IconSearch } from '../components/Icons';
 import { NoteDetail } from '../components/NoteDetail';
 import { useToast } from '../components/Toast';
+import { StyleChips } from '../components/BikeStyle';
 import { EmptyBox, ErrorBox, Legend, NoteCard, Spinner, useIsWide } from '../components/ui';
 
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
@@ -16,7 +17,7 @@ export default function NotesPage() {
   const wide = useIsWide();
   const navigate = useNavigate();
   const toast = useToast();
-  const { bikes, bikesError, selectedBikeId, bumpNotes, reloadBikes } = useGarage();
+  const { bikes, bikesError, selectedBikeId, bumpNotes, reloadBikes, visibleBikes, ownedStyles, styleFilter, setStyleFilter } = useGarage();
   const { notes, error, retry } = useNotes(bikes ? '*' : null);
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
@@ -29,10 +30,12 @@ export default function NotesPage() {
 
   const filtered = useMemo(() => {
     if (!notes) return null;
+    const ids = styleFilter && visibleBikes ? new Set(visibleBikes.map((b) => b.id)) : null;
+    const byStyle = ids ? notes.filter((n) => ids.has(n.bikeId)) : notes;
     const q = fold(query.trim());
-    if (!q) return notes;
-    return notes.filter((n) => fold(`${n.title} ${n.snippet} ${bikeName.get(n.bikeId) ?? ''}`).includes(q));
-  }, [notes, query, bikeName]);
+    if (!q) return byStyle;
+    return byStyle.filter((n) => fold(`${n.title} ${n.snippet} ${bikeName.get(n.bikeId) ?? ''}`).includes(q));
+  }, [notes, query, bikeName, styleFilter, visibleBikes]);
 
   // Narrow screens: /ghi-chu/:id is the full-screen note.
   if (id && !wide) return <NoteDetail key={id} noteId={id} />;
@@ -68,6 +71,9 @@ export default function NotesPage() {
         <IconSearch size={20} />
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Tìm theo tên ghi chú, xe…" />
       </label>
+      {ownedStyles.length > 1 && (
+        <StyleChips className="scroll-chips" options={ownedStyles} value={styleFilter} onChange={setStyleFilter} label="Lọc ghi chú theo kiểu xe" />
+      )}
       {!bikes && bikesError && <ErrorBox message={bikesError} onRetry={reloadBikes} />}
       {error && <ErrorBox message={error} onRetry={retry} />}
       {!filtered && !error && !(!bikes && bikesError) && <Spinner />}
@@ -77,7 +83,7 @@ export default function NotesPage() {
         </EmptyBox>
       )}
       {filtered && bikes && bikes.length > 0 && filtered.length === 0 && (
-        <EmptyBox>{query ? 'Không tìm thấy ghi chú phù hợp.' : 'Chưa có ghi chú nào.'}</EmptyBox>
+        <EmptyBox>{query || styleFilter ? 'Không tìm thấy ghi chú phù hợp.' : 'Chưa có ghi chú nào.'}</EmptyBox>
       )}
       <div className="stack gap-m">
         {filtered?.map((n) => (

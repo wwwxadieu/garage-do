@@ -2,6 +2,8 @@ import type { Sql } from '../db.js';
 import { fold, slugKey } from '../text.js';
 import { SEED_BRANDS } from './seed.js';
 import { fetchMakeModels, mapLimit, type FetchFn, type FetchLog } from './nhtsa.js';
+import { classifyStyle } from './style.js';
+import { ImageQueue } from './image-queue.js';
 
 export const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MANUAL_REFRESH_MIN_GAP_MS = 10 * 60 * 1000;
@@ -28,12 +30,27 @@ export class CatalogService {
   private inflight: Promise<CatalogStatus> | null = null;
   private lastManual = 0;
   private timer: NodeJS.Timeout | null = null;
+  /** Background Wikipedia image lookups (API.md v1.1). */
+  readonly images: ImageQueue;
 
   constructor(
     private sql: Sql,
     private log: FetchLog,
-    private opts: { live: boolean; fetchFn?: FetchFn } = { live: true },
-  ) {}
+    private opts: {
+      live: boolean;
+      fetchFn?: FetchFn;
+      /** Image lookups; default = `live`. */
+      images?: boolean;
+      imageFetchFn?: FetchFn;
+      imageSpacingMs?: number;
+    } = { live: true },
+  ) {
+    this.images = new ImageQueue(sql, log, {
+      enabled: opts.images ?? opts.live,
+      fetchFn: opts.imageFetchFn,
+      spacingMs: opts.imageSpacingMs,
+    });
+  }
 
   async status(): Promise<CatalogStatus> {
     const [meta] = await this.sql<{ updated_at: string | null; source: string | null }[]>`
@@ -67,6 +84,7 @@ export class CatalogService {
           type: md.type,
           years: md.years,
           cc: md.cc,
+          style: md.style,
           rank: mi + 1,
           source: 'seed',
         }));
@@ -74,9 +92,61 @@ export class CatalogService {
           INSERT INTO catalog_models ${tx(rows)}
           ON CONFLICT (brand_id, slug) DO UPDATE SET
             name = EXCLUDED.name, search = EXCLUDED.search, type = EXCLUDED.type, years = EXCLUDED.years,
-            cc = EXCLUDED.cc, rank = EXCLUDED.rank, source = 'seed', updated_at = now()`;
+            cc = EXCLUDED.cc, style = EXCLUDED.style, rank = EXCLUDED.rank, source = 'seed', updated_at = now()`;
       }
     });
+  }
+
+  /** Give a style to models still marked 'other' (e.g. NHTSA names merged before v1.1). Returns rows changed. */
+  async reclassify(): Promise<number> {
+    const rows = await this.sql<{ id: string; name: string; type: string | null; brand: string }[]>`
+      SELECT m.id, m.name, m.type, b.name AS brand
+      FROM catalog_models m JOIN catalog_brands b ON b.id = m.brand_id
+      WHERE m.style = 'other'`;
+    const changes = rows
+      .map((r) => [r.id, classifyStyle(r.name, r.brand, r.type)] as [string, string])
+      .filter(([, st]) => st !== 'other');
+    for (let k = 0; k < changes.length; k += 500) {
+      await this.sql`
+        UPDATE catalog_models m SET style = v.style, updated_at = now()
+        FROM (VALUES ${this.sql(changes.slice(k, k + 500))}) AS v(id, style)
+        WHERE m.id = v.id::uuid AND m.style = 'other'`;
+    }
+    return changes.length;
+  }
+
+  /**
+   * One-time (per database) v1.1 back-fill: bikes created before migration 002 that are still 'other'
+   * take their linked model's style once the curated seed styles are in place.
+   */
+  async backfillBikeStyles(): Promise<number> {
+    return this.sql.begin(async (tx) => {
+      const [first] = await tx`
+        INSERT INTO catalog_meta (key, value) VALUES ('bike_style_backfill', 'v1.1')
+        ON CONFLICT (key) DO NOTHING RETURNING key`;
+      if (!first) return 0;
+      const res = await tx`
+        UPDATE bikes b SET style = m.style FROM catalog_models m
+        WHERE b.model_id = m.id AND b.style = 'other' AND m.style <> 'other'
+          AND b.created_at <= COALESCE(
+            (SELECT applied_at FROM schema_migrations WHERE name = '002_styles_images.sql'), now())`;
+      return res.count;
+    });
+  }
+
+  /** Seed + style back-fills; used at boot. */
+  private async prepare(): Promise<void> {
+    await this.loadSeed();
+    const n = await this.reclassify();
+    if (n) this.log.info(`[catalog] classified ${n} models by name`);
+    const b = await this.backfillBikeStyles();
+    if (b) this.log.info(`[catalog] back-filled style for ${b} bikes`);
+  }
+
+  private queueImages(): void {
+    void this.images
+      .enqueueDue('seed')
+      .catch((e) => this.log.warn(`[images] could not queue lookups: ${String(e)}`));
   }
 
   /** Seed + live NHTSA merge. Never throws because of the network. */
@@ -126,6 +196,7 @@ export class CatalogService {
             name,
             slug,
             search: fold(`${job.brand} ${name}`),
+            style: classifyStyle(name, job.brand),
             rank: 1000,
             source: 'nhtsa',
           });
@@ -142,6 +213,9 @@ export class CatalogService {
       }
       this.log.info(`[catalog] NHTSA: ${okMakes}/${jobs.length} makes fetched, ${added} new models`);
     }
+    const reclassified = await this.reclassify();
+    if (reclassified) this.log.info(`[catalog] classified ${reclassified} models by name`);
+    this.queueImages();
     const source = okMakes > 0 ? 'seed+nhtsa' : 'seed';
     const now = new Date().toISOString();
     await this.sql`
@@ -156,10 +230,11 @@ export class CatalogService {
     const stale = !st.updatedAt || Date.now() - Date.parse(st.updatedAt) > REFRESH_INTERVAL_MS;
     if (stale) {
       // Seed synchronously so the catalog is usable right away; network part runs in background.
-      await this.loadSeed();
+      await this.prepare();
       void this.refresh().catch((e) => this.log.warn(`[catalog] refresh failed: ${String(e)}`));
     } else {
-      await this.loadSeed();
+      await this.prepare();
+      this.queueImages();
     }
     this.timer = setInterval(() => {
       void this.refresh().catch((e) => this.log.warn(`[catalog] scheduled refresh failed: ${String(e)}`));
@@ -169,6 +244,7 @@ export class CatalogService {
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
+    this.images.stop();
   }
 
   /**

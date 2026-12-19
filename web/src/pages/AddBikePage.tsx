@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
 import { useGarage } from '../lib/garage';
-import { relative } from '../lib/format';
-import type { BikeModel, Brand, CatalogStatus } from '../lib/types';
-import { IconBack, IconGlobe, IconRefresh, IconSearch } from '../components/Icons';
+import { relative, STYLES } from '../lib/format';
+import type { BikeModel, BikeStyle, Brand, CatalogStatus, StyleCount } from '../lib/types';
+import { IconBack, IconBike, IconGlobe, IconRefresh, IconSearch } from '../components/Icons';
+import { ExtImage, StyleChips, StyleTag } from '../components/BikeStyle';
 import { useToast } from '../components/Toast';
 import { EmptyBox, ErrorBox, Spinner } from '../components/ui';
 
@@ -35,6 +36,9 @@ export default function AddBikePage() {
   const [showAllBrands, setShowAllBrands] = useState(false);
   const [brandId, setBrandId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [styles, setStyles] = useState<StyleCount[] | null>(null);
+  const [style, setStyle] = useState<BikeStyle | null>(null);
+  const [mStyle, setMStyle] = useState<BikeStyle>('other');
   const [models, setModels] = useState<BikeModel[] | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [selected, setSelected] = useState<BikeModel | null>(null);
@@ -52,6 +56,7 @@ export default function AddBikePage() {
   useEffect(() => {
     api.catalogStatus().then(setStatus).catch(() => undefined);
     api.brands().then(setBrands).catch((e) => setModelsError(errMsg(e)));
+    api.styles().then(setStyles).catch(() => setStyles(null));
   }, [tick]);
 
   useEffect(() => {
@@ -59,7 +64,7 @@ export default function AddBikePage() {
     const t = window.setTimeout(() => {
       setModels(null);
       api
-        .models(brandId ?? undefined, query.trim() || undefined)
+        .models(brandId ?? undefined, query.trim() || undefined, style ?? undefined)
         .then((m) => {
           if (!alive) return;
           setModels(m);
@@ -71,7 +76,7 @@ export default function AddBikePage() {
       alive = false;
       window.clearTimeout(t);
     };
-  }, [brandId, query, tick]);
+  }, [brandId, query, style, tick]);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -107,6 +112,9 @@ export default function AddBikePage() {
   };
 
   const years = useMemo(() => yearOptions(selected?.years), [selected]);
+  const styleOptions = (styles ?? [])
+    .filter((x) => x.count > 0 || x.key === style)
+    .map((x) => ({ key: x.key, label: STYLES.find((d) => d.key === x.key)?.label ?? x.label, count: x.count }));
   const visibleBrands = brands ? (showAllBrands ? brands : brands.slice(0, BRAND_PREVIEW)) : [];
   const hasSelection = manual || !!selected;
   const selName = manual ? `${mBrand} ${mModel}`.trim() : selected ? `${selected.brandName} ${selected.name}` : '';
@@ -128,6 +136,7 @@ export default function AddBikePage() {
         year: year ? parseInt(year, 10) : null,
         color: color.trim() || null,
         nickname: nickname.trim() || null,
+        ...(manual ? { style: mStyle } : {}),
       });
       await reloadBikes();
       reloadStats();
@@ -169,6 +178,10 @@ export default function AddBikePage() {
         </button>
       </div>
 
+      {styleOptions.length > 0 && (
+        <StyleChips className="scroll-chips" options={styleOptions} value={style} onChange={setStyle} label="Lọc theo kiểu xe" />
+      )}
+
       <div className="chips" role="group" aria-label="Lọc theo hãng">
         <button type="button" className={`chip${brandId === null ? ' on' : ''}`} aria-pressed={brandId === null} onClick={() => setBrandId(null)}>Tất cả</button>
         {visibleBrands.map((b) => (
@@ -189,13 +202,23 @@ export default function AddBikePage() {
         {models && models.length === 0 && <EmptyBox>Không thấy model phù hợp. Thử từ khoá khác hoặc nhập tay bên dưới.</EmptyBox>}
         {models?.map((m) => {
           const on = selected?.id === m.id;
-          const meta = [brandId ? null : m.brandName, m.type, m.years].filter(Boolean).join(' · ');
+          const meta = [brandId ? null : m.brandName, m.years].filter(Boolean).join(' · ');
           return (
             <div role="listitem" key={m.id}>
               <button type="button" className={`model-row${on ? ' active' : ''}`} aria-pressed={on} onClick={() => pick(m)}>
+                <span className="model-thumb">
+                  <ExtImage
+                    src={m.imageUrl}
+                    alt={`${m.brandName} ${m.name}`}
+                    fallback={<IconBike size={24} />}
+                  />
+                </span>
                 <div className="grow min0">
-                  <div className="strong">{m.name}</div>
-                  {meta && <div className="muted small">{meta}</div>}
+                  <div className="strong ellipsis">{m.name}</div>
+                  <div className="model-meta">
+                    <StyleTag style={m.style} />
+                    {meta && <span className="muted small ellipsis">{meta}</span>}
+                  </div>
                 </div>
                 {m.cc != null && <span className="mono muted small">{m.cc}cc</span>}
               </button>
@@ -207,6 +230,32 @@ export default function AddBikePage() {
       {hasSelection && (
         <section className="card stack gap-m select-panel" ref={panelRef} aria-label="Thông tin xe">
           <div className="eyebrow c-primary">{manual ? 'NHẬP TAY' : 'ĐÃ CHỌN'}{selName ? ` · ${selName.toUpperCase()}` : ''}</div>
+          {selected && !manual && (
+            <figure className="model-hero">
+              <div className="model-hero-img">
+                <ExtImage
+                  key={selected.id}
+                  src={selected.imageUrl}
+                  alt={`${selected.brandName} ${selected.name}`}
+                  eager
+                  fallback={<BikeArtBig />}
+                />
+                <StyleTag style={selected.style} className="model-hero-tag" />
+              </div>
+              {selected.imageUrl && (
+                <figcaption className="muted xsmall">
+                  {selected.imageSourceUrl ? (
+                    <a href={selected.imageSourceUrl} target="_blank" rel="noopener noreferrer" className="credit-link">
+                      Ảnh: Wikipedia / Wikimedia Commons
+                    </a>
+                  ) : (
+                    'Ảnh: Wikipedia / Wikimedia Commons'
+                  )}
+                  {licenseOf(selected.imageCredit) && <span> · {licenseOf(selected.imageCredit)}</span>}
+                </figcaption>
+              )}
+            </figure>
+          )}
           {manual && (
             <div className="grid-2">
               <label className="field">
@@ -218,6 +267,12 @@ export default function AddBikePage() {
                 Tên xe / model
                 <input type="text" value={mModel} onChange={(e) => setMModel(e.target.value)} placeholder="VD: Winner X" maxLength={80} />
               </label>
+            </div>
+          )}
+          {manual && (
+            <div className="field">
+              <span>Kiểu xe</span>
+              <StyleChips options={STYLES} value={mStyle} onChange={(v) => v && setMStyle(v)} label="Kiểu xe" showAll={false} />
             </div>
           )}
           <div className="grid-2">
@@ -250,4 +305,17 @@ export default function AddBikePage() {
       </p>
     </div>
   );
+}
+
+function BikeArtBig() {
+  return (
+    <span className="model-hero-fallback">
+      <IconBike size={56} strokeWidth={1.5} />
+    </span>
+  );
+}
+
+/** "Wikimedia Commons · CC BY-SA 4.0" -> "CC BY-SA 4.0" (the source is already in the link text). */
+function licenseOf(credit: string | null): string {
+  return (credit ?? '').replace(/^\s*(wikipedia|wikimedia commons)\s*[·\-–|]\s*/i, '').trim();
 }

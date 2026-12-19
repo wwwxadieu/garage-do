@@ -68,6 +68,19 @@ s=$(req GET "/catalog/models?q=V%C3%8CSI%C3%94N" "$TA"); expect "diacritic-insen
 s=$(req GET "/catalog/models?q=%C4%91" "$TA"); expect "q=đ ok" 200 "$s"
 s=$(req GET "/catalog/models?q=100%25" "$TA"); expect "q with % is escaped" 200 "$s"; check "no match" 'length == 0'
 s=$(req GET "/catalog/models" "$TA"); check "max 100" 'length <= 100 and length > 0'
+
+echo "== catalog styles & images (v1.1)"
+s=$(req GET /catalog/styles "$TA"); expect "GET /catalog/styles" 200 "$s"
+check "styles order + labels" '[.[].key][0:9] == ["sport","naked","scooter","underbone","adventure","touring","cruiser","classic","offroad"] and .[2].label=="Tay ga" and .[3].label=="Xe số / Côn tay" and all(.[]; (.count|type)=="number")'
+check "seed counts" '([.[]|select(.key=="scooter")][0].count >= 20) and ([.[]|select(.key=="sport")][0].count >= 5)'
+check "other omitted when 0 / present when >0" 'all(.[]; .key != "other" or .count > 0)'
+s=$(req GET "/catalog/models?q=exciter" "$TA"); check "model v1.1 fields" '.[0] | has("style") and has("imageUrl") and has("imageCredit") and has("imageSourceUrl") and .style=="underbone"'
+check "imageUrl null or wikimedia https" 'all(.[]; .imageUrl == null or (.imageUrl|startswith("https://upload.wikimedia.org/")))'
+s=$(req GET "/catalog/models?style=sport" "$TA"); expect "models style=sport" 200 "$s"; check "only sport" 'length > 0 and all(.[]; .style=="sport") and any(.[]; .name=="CBR150R")'
+CBR=$(jq -r '[.[] | select(.name=="CBR150R")][0].id' "$TMP/body")
+s=$(req GET "/catalog/models?style=scooter&brandId=$HONDA" "$TA"); check "style+brand" 'length >= 8 and all(.[]; .style=="scooter" and .brandName=="Honda")'
+s=$(req GET "/catalog/models?style=naked&q=mt" "$TA"); check "style+q" 'length >= 2 and all(.[]; .style=="naked")'
+s=$(req GET "/catalog/models?style=rocket" "$TA"); expect "bad style → 400" 400 "$s"; check "vi message" '.error.code=="validation" and .error.message=="Kiểu xe không hợp lệ"'
 s=$(req POST /catalog/refresh "$TA"); expect "refresh" 200 "$s"; check "refresh returns status" 'has("updatedAt") and has("source") and has("brandCount") and has("modelCount")'
 s=$(req POST /catalog/refresh "$TA"); expect "refresh again (rate-limited, still 200 status)" 200 "$s"
 
@@ -77,6 +90,18 @@ expect "create bike" 201 "$s"; BIKE=$(body .id)
 check "bike shape" '.brandName=="Yamaha" and .year==2023 and .noteCount==0 and .coverPhotoId==null and has("createdAt") and has("updatedAt")'
 s=$(req POST /bikes "$TA" '{"brandName":"Honda","modelName":"Xe tự ráp"}'); expect "manual bike (no modelId)" 201 "$s"; BIKE2=$(body .id)
 s=$(req POST /bikes "$TA" '{"brandName":"Honda","modelName":"X","modelId":"00000000-0000-0000-0000-000000000000"}'); expect "unknown modelId → 400" 400 "$s"
+s=$(req GET /bikes "$TA"); check "bike copies model style" "[.[] | select(.id==\"$BIKE\")][0] | .style==\"underbone\" and has(\"modelImageUrl\")"
+check "manual bike style other, no image" "[.[] | select(.id==\"$BIKE2\")][0] | .style==\"other\" and .modelImageUrl==null"
+s=$(req POST /bikes "$TA" "{\"brandName\":\"Yamaha\",\"modelName\":\"Exciter 155 VVA\",\"modelId\":\"$EX155\",\"style\":\"sport\"}")
+expect "create bike with explicit style" 201 "$s"; BIKE3=$(body .id); check "explicit style wins" '.style=="sport"'
+s=$(req POST /bikes "$TA" '{"brandName":"Honda","modelName":"X","style":"rocket"}'); expect "bad bike style → 400" 400 "$s"; check "vi message" '.error.message=="Kiểu xe không hợp lệ"'
+s=$(req PATCH "/bikes/$BIKE3" "$TA" '{"style":"classic"}'); expect "patch style" 200 "$s"; check "patched style" '.style=="classic"'
+s=$(req GET "/bikes?style=classic" "$TA"); expect "GET /bikes?style=classic" 200 "$s"; check "filtered" "length==1 and .[0].id==\"$BIKE3\""
+s=$(req GET "/bikes?style=underbone" "$TA"); check "filter underbone" "length==1 and .[0].id==\"$BIKE\""
+s=$(req GET "/bikes?style=nope" "$TA"); expect "bad filter → 400" 400 "$s"
+s=$(req DELETE "/bikes/$BIKE3" "$TA"); expect "delete style bike" 204 "$s"
+s=$(req PATCH "/bikes/$BIKE2" "$TA" "{\"modelId\":\"$CBR\"}"); expect "patch modelId" 200 "$s"; check "new model style copied" '.style=="sport"'
+s=$(req PATCH "/bikes/$BIKE2" "$TA" '{"modelId":null,"style":"other"}'); check "back to manual/other" '.style=="other" and .modelId==null and .modelImageUrl==null'
 s=$(req PATCH "/bikes/$BIKE2" "$TA" '{"nickname":"Con cũ","year":2015}'); expect "patch bike" 200 "$s"; check "patched" '.nickname=="Con cũ" and .year==2015'
 s=$(req PATCH "/bikes/$BIKE2" "$TA" '{"nickname":null}'); check "clear nickname" '.nickname==null and .year==2015'
 s=$(req GET /bikes "$TA"); expect "list bikes" 200 "$s"; check "newest first" "length==2 and .[0].id==\"$BIKE2\""

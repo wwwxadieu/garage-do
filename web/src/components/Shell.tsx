@@ -1,9 +1,10 @@
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { useGarage } from '../lib/garage';
-import { bikeLabel } from '../lib/format';
+import { bikeLabel, styleLabel } from '../lib/format';
 import { IconBike, IconHome, IconUser, IconWrench, LogoMark } from './Icons';
 import { Avatar } from './ui';
+import { StyleChips } from './BikeStyle';
 
 const NAV = [
   { to: '/', label: 'Garage', long: 'Garage của tôi', icon: IconHome, end: true },
@@ -14,7 +15,7 @@ const NAV = [
 
 export function Shell() {
   const { user } = useAuth();
-  const { bikes, selectedBikeId, selectBike } = useGarage();
+  const { visibleBikes, selectedBikeId, selectBike, ownedStyles, styleFilter, setStyleFilter } = useGarage();
   const navigate = useNavigate();
   const loc = useLocation();
 
@@ -36,7 +37,10 @@ export function Shell() {
         </nav>
         <div className="side-bikes">
           <div className="eyebrow muted">XE CỦA TÔI</div>
-          {bikes?.map((b) => {
+          {ownedStyles.length > 1 && (
+            <StyleChips className="side-chips" options={ownedStyles} value={styleFilter} onChange={setStyleFilter} label="Lọc xe theo kiểu" />
+          )}
+          {visibleBikes?.map((b) => {
             const active = b.id === selectedBikeId;
             return (
               <button
@@ -51,7 +55,7 @@ export function Shell() {
               >
                 <span className="side-bike-name">{b.nickname || bikeLabel(b)}</span>
                 <span className="muted small">
-                  {[b.nickname ? bikeLabel(b) : null, b.year, `${b.noteCount} ghi chú`].filter(Boolean).join(' · ')}
+                  {[styleLabel(b.style), b.nickname ? bikeLabel(b) : null, b.year, `${b.noteCount} ghi chú`].filter(Boolean).join(' · ')}
                 </span>
               </button>
             );

@@ -1,6 +1,6 @@
 import type {
-  AuthResponse, Bike, BikeInput, BikeModel, Brand, CatalogStatus, Note, NoteSummary,
-  Part, PartInput, PartStatus, Photo, PhotoKind, Stats, User,
+  AuthResponse, Bike, BikeInput, BikeModel, BikeStyle, Brand, CatalogStatus, Note, NoteSummary,
+  Part, PartInput, PartStatus, Photo, PhotoKind, Stats, StyleCount, User,
 } from './types';
 
 export const API_BASE: string = (
@@ -113,14 +113,16 @@ export const api = {
   // catalog
   catalogStatus: () => json<CatalogStatus>('GET', '/catalog/status'),
   brands: () => json<Brand[]>('GET', '/catalog/brands'),
-  models: (brandId?: string, search?: string) =>
-    json<BikeModel[]>('GET', '/catalog/models' + q({ brandId, q: search })),
+  models: (brandId?: string, search?: string, style?: BikeStyle) =>
+    json<BikeModel[]>('GET', '/catalog/models' + q({ brandId, q: search, style })),
+  styles: () => json<StyleCount[]>('GET', '/catalog/styles'),
   refreshCatalog: () => json<CatalogStatus>('POST', '/catalog/refresh'),
 
   // bikes
-  bikes: () => json<Bike[]>('GET', '/bikes'),
+  bikes: (style?: BikeStyle) => json<Bike[]>('GET', '/bikes' + q({ style })),
   createBike: (b: BikeInput) => json<Bike>('POST', '/bikes', b as unknown as Record<string, unknown>),
   updateBike: (id: string, b: Partial<BikeInput>) => json<Bike>('PATCH', `/bikes/${id}`, b as unknown as Record<string, unknown>),
+  setBikeStyle: (id: string, style: BikeStyle) => json<Bike>('PATCH', `/bikes/${id}`, { style }),
   deleteBike: (id: string) => json<void>('DELETE', `/bikes/${id}`),
 
   // notes

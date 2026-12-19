@@ -9,11 +9,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import vn.garagedo.app.data.ApiResult
+import vn.garagedo.app.data.BikeStyles
 import vn.garagedo.app.data.BikeModel
 import vn.garagedo.app.data.Brand
 import vn.garagedo.app.data.CatalogStatus
 import vn.garagedo.app.data.CreateBikeRequest
 import vn.garagedo.app.data.GarageRepository
+import vn.garagedo.app.data.StyleCount
+import vn.garagedo.app.ui.common.Labels
+import vn.garagedo.app.ui.common.StyleOption
 
 class CatalogViewModel(private val repo: GarageRepository) : ViewModel() {
     var status by mutableStateOf<CatalogStatus?>(null)
@@ -23,6 +27,12 @@ class CatalogViewModel(private val repo: GarageRepository) : ViewModel() {
     var selectedBrandId by mutableStateOf<String?>(null)
         private set
     var query by mutableStateOf("")
+        private set
+    /** GET /catalog/styles (null until loaded / on error → style row hidden). */
+    var styles by mutableStateOf<List<StyleCount>?>(null)
+        private set
+    /** Style filter for the model list (null = all). Combined with brand + search. */
+    var selectedStyle by mutableStateOf<String?>(null)
         private set
     var models by mutableStateOf<List<BikeModel>>(emptyList())
         private set
@@ -40,6 +50,7 @@ class CatalogViewModel(private val repo: GarageRepository) : ViewModel() {
     var manualMode by mutableStateOf(false)
     var manualBrand by mutableStateOf("")
     var manualModel by mutableStateOf("")
+    var manualStyle by mutableStateOf(BikeStyles.OTHER)
     var year by mutableStateOf("")
     var color by mutableStateOf("")
     var nickname by mutableStateOf("")
@@ -51,6 +62,31 @@ class CatalogViewModel(private val repo: GarageRepository) : ViewModel() {
     init {
         loadStatus()
         loadBrands()
+        loadStyles()
+        searchModels(immediate = true)
+    }
+
+    private fun loadStyles() {
+        viewModelScope.launch {
+            styles = (repo.styles() as? ApiResult.Ok)?.value
+        }
+    }
+
+    /** Chips: styles with count > 0, plus the selected one; labels from [Labels] (API enum order kept). */
+    val styleOptions: List<StyleOption>
+        get() = styles.orEmpty()
+            .filter { it.count > 0 || it.key == selectedStyle }
+            .map { sc ->
+                StyleOption(
+                    key = sc.key,
+                    label = Labels.styles.firstOrNull { it.key == sc.key }?.label ?: sc.label.ifBlank { sc.key },
+                    count = sc.count,
+                )
+            }
+
+    fun selectStyle(key: String?) {
+        if (selectedStyle == key) return
+        selectedStyle = key
         searchModels(immediate = true)
     }
 
@@ -85,7 +121,7 @@ class CatalogViewModel(private val repo: GarageRepository) : ViewModel() {
         searchJob = viewModelScope.launch {
             if (!immediate) delay(300)
             modelsLoading = true
-            when (val r = repo.models(selectedBrandId, query)) {
+            when (val r = repo.models(selectedBrandId, query, selectedStyle)) {
                 is ApiResult.Ok -> {
                     models = r.value
                     error = null
@@ -105,6 +141,7 @@ class CatalogViewModel(private val repo: GarageRepository) : ViewModel() {
                     status = r.value
                     message = "Đã cập nhật danh sách: ${r.value.brandCount} hãng · ${r.value.modelCount} model"
                     loadBrands()
+                    loadStyles()
                     searchModels(immediate = true)
                 }
                 is ApiResult.Err -> message = r.message
@@ -150,6 +187,7 @@ class CatalogViewModel(private val repo: GarageRepository) : ViewModel() {
                 year = year.toIntOrNull(),
                 color = color.trim().ifBlank { null },
                 nickname = nickname.trim().ifBlank { null },
+                style = manualStyle,
             )
         }
         saving = true
@@ -171,6 +209,7 @@ class CatalogViewModel(private val repo: GarageRepository) : ViewModel() {
         manualMode = false
         manualBrand = ""
         manualModel = ""
+        manualStyle = BikeStyles.OTHER
         year = ""
         color = ""
         nickname = ""

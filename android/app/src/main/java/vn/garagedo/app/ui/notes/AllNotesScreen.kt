@@ -28,7 +28,10 @@ import vn.garagedo.app.ui.common.EmptyBox
 import vn.garagedo.app.ui.common.ErrorBox
 import vn.garagedo.app.ui.common.LoadingBox
 import vn.garagedo.app.ui.common.NoteCard
+import vn.garagedo.app.ui.common.StyleFilterRow
+import vn.garagedo.app.ui.common.activityViewModel
 import vn.garagedo.app.ui.common.screenViewModel
+import vn.garagedo.app.ui.garage.GarageViewModel
 import vn.garagedo.app.ui.theme.GarageColors
 
 @Composable
@@ -39,6 +42,12 @@ fun AllNotesScreen(
 ) {
     val vm = screenViewModel { AllNotesViewModel(it.repository) }
     val state by vm.state.collectAsStateWithLifecycle()
+    // Style filter is shared with the Garage tab and lives in the Activity-scoped GarageViewModel,
+    // so it survives tab switches and fold/unfold (compact ⇄ two-pane).
+    val garageVm = activityViewModel { GarageViewModel(it.repository) }
+    val garageState by garageVm.state.collectAsStateWithLifecycle()
+    val ownedStyles = garageState.ownedStyles
+    val styleFilter = garageState.styleFilter
     val filters = listOf(
         null to "Tất cả",
         NoteStatus.PLANNING to "Lên kế hoạch",
@@ -91,7 +100,16 @@ fun AllNotesScreen(
                     }
                 }
             }
-            val visible = state.visible
+            if (ownedStyles.size > 1) {
+                item(key = "styles") {
+                    StyleFilterRow(
+                        options = ownedStyles,
+                        selected = styleFilter,
+                        onSelect = garageVm::setStyleFilter,
+                    )
+                }
+            }
+            val visible = state.visibleFor(styleFilter)
             when {
                 state.loading && state.items.isEmpty() -> item(key = "loading") { LoadingBox() }
                 state.error != null && state.items.isEmpty() -> item(key = "error") {

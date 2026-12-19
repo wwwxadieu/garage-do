@@ -695,3 +695,40 @@ label:focus-within:has(> .sr-only:focus-visible) {
 @media (min-width: 1280px) and (max-width: 1599px) {
   .split { grid-template-columns: minmax(340px, 380px) minmax(0, 1fr); }
 }
+
+/* v1.1 — bike styles & model images */
+.chip-count { margin-left: 6px; font-family: var(--font-mono); font-size: 11px; font-weight: 500; opacity: .7; }
+.scroll-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 4px 0; margin: -4px 0; }
+.scroll-chips::-webkit-scrollbar { display: none; }
+.scroll-chips .chip { flex-shrink: 0; white-space: nowrap; }
+.style-tag {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px;
+  background: rgba(255, 107, 26, 0.12); color: var(--primary-soft);
+  font-size: 11px; font-weight: 600; letter-spacing: .3px; white-space: nowrap; flex-shrink: 0;
+}
+.model-thumb {
+  width: 64px; height: 48px; border-radius: 8px; overflow: hidden; flex-shrink: 0;
+  background: var(--surface2); color: var(--placeholder);
+  display: flex; align-items: center; justify-content: center;
+}
+.model-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.model-row { padding: 10px 12px; }
+.model-meta { display: flex; align-items: center; gap: 6px; margin-top: 4px; min-width: 0; }
+.model-meta .muted.small { margin-top: 0; }
+.model-hero { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.model-hero-img {
+  position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: var(--surface2);
+  display: flex; align-items: center; justify-content: center;
+}
+.model-hero-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.model-hero-fallback { color: var(--placeholder); display: flex; }
+.model-hero-tag { position: absolute; left: 10px; top: 10px; background: rgba(14, 15, 17, 0.82); height: 24px; font-size: 12px; }
+.credit-link { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; display: inline-flex; align-items: center; min-height: 24px; }
+.credit-link:hover { color: var(--text); }
+.bike-text .bike-style { margin-bottom: 6px; }
+.side-chips { gap: 6px; padding: 0 2px; }
+.side-chips .chip { min-height: 32px; padding: 0 10px; font-size: 12px; }
+.side-chips .chip::after { inset: -6px 0; }
+@media (min-width: 1024px) {
+  .scroll-chips { flex-wrap: wrap; overflow: visible; padding: 0; margin: 0; }
+}

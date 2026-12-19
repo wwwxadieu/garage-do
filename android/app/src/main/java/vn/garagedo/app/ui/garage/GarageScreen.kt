@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Settings
@@ -63,6 +64,9 @@ import vn.garagedo.app.ui.common.Fmt
 import vn.garagedo.app.ui.common.LoadingBox
 import vn.garagedo.app.ui.common.NoteCard
 import vn.garagedo.app.ui.common.SectionHeader
+import vn.garagedo.app.ui.common.StyleFilterRow
+import vn.garagedo.app.ui.common.StyleSelectorFlow
+import vn.garagedo.app.ui.common.StyleTag
 import vn.garagedo.app.ui.common.activityViewModel
 import vn.garagedo.app.ui.common.appContainer
 import vn.garagedo.app.ui.theme.GarageColors
@@ -139,17 +143,28 @@ fun GarageScreen(
             item(key = "bikes-header") {
                 SectionHeader("Xe của tôi", Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp))
             }
+            val ownedStyles = state.ownedStyles
+            if (ownedStyles.size > 1) {
+                item(key = "bike-styles") {
+                    StyleFilterRow(
+                        options = ownedStyles,
+                        selected = state.styleFilter,
+                        onSelect = vm::setStyleFilter,
+                    )
+                }
+            }
             item(key = "bikes") {
                 when {
                     state.loading && state.bikes.isEmpty() -> LoadingBox()
                     state.error != null && state.bikes.isEmpty() -> ErrorBox(state.error ?: "", onRetry = vm::refresh)
                     else -> BikeRow(
-                        bikes = state.bikes,
+                        bikes = state.visibleBikes,
                         selectedId = state.selectedBikeId,
                         onSelect = vm::selectBike,
                         onAdd = onAddBike,
                         onDelete = vm::deleteBike,
                         onSetCover = vm::setBikeCover,
+                        onSetStyle = vm::setBikeStyle,
                     )
                 }
             }
@@ -226,11 +241,13 @@ private fun BikeRow(
     onAdd: () -> Unit,
     onDelete: (String) -> Unit,
     onSetCover: (String, android.net.Uri) -> Unit,
+    onSetStyle: (String, String) -> Unit,
 ) {
     val repo = appContainer().repository
     var menuFor by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDelete by rememberSaveable { mutableStateOf<String?>(null) }
     var coverFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var restyleFor by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val id = coverFor
         if (uri != null && id != null) onSetCover(id, uri)
@@ -260,11 +277,14 @@ private fun BikeRow(
                             onLongClickLabel = "Tuỳ chọn xe",
                         ),
                 ) {
+                    // Priority: own cover photo → catalog model image (external) → line icon.
                     BikePhoto(
-                        url = bike.coverPhotoId?.let { repo.photoUrl(it) },
+                        url = bike.coverPhotoId?.let { repo.photoUrl(it) } ?: bike.modelImageUrl,
+                        contentDescription = bike.fullModel,
                         modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f),
                     )
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        StyleTag(bike.styleKey, modifier = Modifier.padding(bottom = 4.dp))
                         Text(
                             bike.displayName,
                             style = MaterialTheme.typography.titleSmall,
@@ -295,6 +315,14 @@ private fun BikeRow(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text("Đổi kiểu xe") },
+                        leadingIcon = { Icon(Icons.Outlined.Category, contentDescription = null) },
+                        onClick = {
+                            menuFor = null
+                            restyleFor = bike.id
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Xoá xe", color = GarageColors.Error) },
                         leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = GarageColors.Error) },
                         onClick = {
@@ -322,6 +350,18 @@ private fun BikeRow(
         }
     }
 
+    val restyling = bikes.firstOrNull { it.id == restyleFor }
+    if (restyling != null) {
+        StyleDialog(
+            bike = restyling,
+            onDismiss = { restyleFor = null },
+            onSave = { style ->
+                onSetStyle(restyling.id, style)
+                restyleFor = null
+            },
+        )
+    }
+
     val deleting = bikes.firstOrNull { it.id == confirmDelete }
     if (deleting != null) {
         AlertDialog(
@@ -340,4 +380,30 @@ private fun BikeRow(
             containerColor = GarageColors.SurfaceVariant,
         )
     }
+}
+
+/** "Đổi kiểu xe" dialog → PATCH /bikes/:id { style }. */
+@Composable
+private fun StyleDialog(bike: Bike, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var value by rememberSaveable(bike.id) { mutableStateOf(bike.styleKey) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Đổi kiểu xe") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(bike.displayName, style = MaterialTheme.typography.bodyMedium, color = GarageColors.Muted)
+                StyleSelectorFlow(selected = value, onSelect = { value = it })
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(value) },
+                enabled = value != bike.styleKey,
+            ) { Text("LƯU", color = if (value != bike.styleKey) GarageColors.Orange else GarageColors.Muted) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("HUỶ") }
+        },
+        containerColor = GarageColors.SurfaceVariant,
+    )
 }

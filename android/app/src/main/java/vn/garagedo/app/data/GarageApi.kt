@@ -44,7 +44,14 @@ interface GarageApi {
     suspend fun brands(): List<Brand>
 
     @GET("catalog/models")
-    suspend fun models(@Query("brandId") brandId: String?, @Query("q") q: String?): List<BikeModel>
+    suspend fun models(
+        @Query("brandId") brandId: String?,
+        @Query("q") q: String?,
+        @Query("style") style: String?,
+    ): List<BikeModel>
+
+    @GET("catalog/styles")
+    suspend fun styles(): List<StyleCount>
 
     @POST("catalog/refresh")
     suspend fun refreshCatalog(): CatalogStatus
@@ -55,6 +62,9 @@ interface GarageApi {
 
     @POST("bikes")
     suspend fun createBike(@Body body: CreateBikeRequest): Bike
+
+    @PATCH("bikes/{id}")
+    suspend fun updateBike(@Path("id") id: String, @Body body: UpdateBikeRequest): Bike
 
     @DELETE("bikes/{id}")
     suspend fun deleteBike(@Path("id") id: String): Response<Unit>

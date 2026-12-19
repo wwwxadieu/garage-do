@@ -77,3 +77,33 @@ Clarifications/extensions made while implementing `server/` (v1.0.0). Nothing in
 11. **Photos**: `kind=part` requires `partId` (response `noteId` is set to the part's note so it appears in `Note.photos`); `before|after` require `noteId`; `bike` requires `bikeId` and **replaces** the previous cover photo of that bike (old one deleted). Note.photos lists before/after/part photos of that note, oldest first. Mime is checked by magic bytes (JPEG/PNG/WebP), not by the declared type; width/height are read from the image header. `GET /photos/:id` sends `Cache-Control: private, max-age=31536000, immutable`.
 12. **Catalog**: `GET /catalog/models` without filters returns the first 100 (brand popularity, then seed popularity, then A→Z). Unknown/malformed `brandId` → `[]`. Models merged from NHTSA vPIC have `type/years/cc = null`. `source` is `"seed"` or `"seed+nhtsa"`. `POST /catalog/refresh` within 10 min of the previous manual refresh returns the current status (200) without refreshing; otherwise it waits up to ~20 s for the refresh and returns the status (the refresh continues in background if slower).
 13. **Auth**: JWT HS256, `sub` = user id, 90 days. A token for a deleted user → 401.
+
+## v1.1 — Model images & bike styles (added 2026-12-19)
+
+### Style enum (`style`)
+`sport` (Sport) | `naked` (Naked) | `scooter` (Tay ga) | `underbone` (Xe số / Côn tay) | `adventure` (Adventure) | `touring` (Touring) | `cruiser` (Cruiser) | `classic` (Classic / Cafe racer) | `offroad` (Cào cào / Offroad) | `other` (Khác)
+Vietnamese labels exactly as in parentheses.
+
+### Catalog
+- Model gains: `style` (enum, never null — `other` if unknown), `imageUrl` (String? — absolute https URL, Wikimedia), `imageCredit` (String? — e.g. "Wikimedia Commons · CC BY-SA 4.0"), `imageSourceUrl` (String? — page to credit/link).
+- GET /catalog/models accepts `style=<enum>` (combinable with brandId and q).
+- GET /catalog/styles → `[ { key, label, count } ]` in the enum order above, count = models in catalog with that style (all included, even count 0 except `other` if 0).
+- Images are fetched server-side from the internet in the background (Wikipedia search API → page thumbnail ~640px) for every seed model at boot/refresh, and lazily for any model returned by /catalog/models that was never checked (queued, max 2 concurrent, ≥300ms apart). A model checked with no result is not re-checked for 7 days. Clients must handle `imageUrl == null` (show the line icon).
+
+### Bikes
+- Bike gains: `style` (enum) and `modelImageUrl` (String?) — `modelImageUrl` comes from the linked catalog model (null for manual bikes).
+- POST /bikes and PATCH /bikes/:id accept `style` (optional). On POST with `modelId` and no `style`, the server copies the model's style; manual bikes default to `other`.
+- GET /bikes accepts `style=<enum>` filter.
+- Existing bikes get their style back-filled from their model by migration.
+
+### v1.1 changes by backend
+Clarifications made while implementing v1.1 in `server/`. No v1.0 field was renamed or removed; `GET /health` still reports `version: "1.0.0"`.
+
+1. **imageCredit** is always `"Wikipedia / Wikimedia Commons"` (the pageimages API does not return the file licence). Clients should show it with a link to `imageSourceUrl` (the Wikipedia article URL, `https://en.wikipedia.org/wiki/...`). `imageUrl` is always `https://upload.wikimedia.org/...` (≈640 px thumbnail) or `null`.
+2. **Image lookup**: query `"<Brand> <Model>" motorcycle`, then `<Brand> <Model> motorcycle` if the phrase search finds nothing usable (`BMW Motorrad` → `BMW`; `Vespa …` models searched without `Piaggio`; `(Grom)`-style aliases dropped). A result is used only if its title contains the brand and the model words, has no conflicting model number (MT-07 page is never used for MT-03; Ninja 650 never for Ninja 400), is not a list/disambiguation page, and its image is not an SVG/logo. Many Vietnam-market models (e.g. Future, Wave Alpha, Winner X) have no matching Wikipedia page → `imageUrl: null` is normal. User-Agent `GarageDo/1.1 (contact.vndrift@gmail.com)`, 8 s timeout.
+3. **Offline / errors**: network errors, timeouts and non-2xx answers are *not* recorded as "checked" (so they are not subject to the 7-day rule); that model is retried after 30 min, and after 3 consecutive failures all lookups pause for 15 min (one warning in the log). Requests never wait for lookups. `CATALOG_FETCH=0` disables image lookups as well as NHTSA.
+4. **Styles in the catalog**: seed models carry a curated style (re-applied at every boot). NHTSA-merged names get a style from a keyword classifier (`server/src/catalog/style.ts`), and rows still `other` are re-classified at boot and on every refresh. `GET /catalog/styles` counts the whole catalog (seed + NHTSA).
+5. **Validation**: an invalid `style` (query or body) → 400 `validation`, message `"Kiểu xe không hợp lệ"`.
+6. **PATCH /bikes/:id**: if `modelId` changes to another catalog model and `style` is omitted, the bike takes the new model's style. Setting `modelId: null` keeps the current style. An explicit `style` always wins (POST and PATCH).
+7. **Back-fill**: migration 002 back-fills `bikes.style` from the linked model (using the model's seed type), and once per database after the curated seed styles are loaded, bikes created before migration 002 that are still `other` take their model's style (covers models whose seed type, e.g. "Mini", did not map to a style).
+8. **Bike.modelImageUrl** is `null` for manual bikes and also while the linked model has no image yet; it fills in by itself once the background lookup finds one.

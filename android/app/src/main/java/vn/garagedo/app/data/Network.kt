@@ -54,6 +54,19 @@ class AuthInterceptor(
     }
 }
 
+/**
+ * Identifies the app on every request. Wikimedia (model images) rejects/throttles generic
+ * library user agents such as "okhttp/4.x", so set an explicit one.
+ */
+class UserAgentInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response =
+        chain.proceed(
+            chain.request().newBuilder()
+                .header("User-Agent", "GarageDo-Android/${BuildConfig.VERSION_NAME} (personal motorbike notes app)")
+                .build(),
+        )
+}
+
 class Network(session: SessionStore, scope: CoroutineScope) {
     val json: Json = Json {
         ignoreUnknownKeys = true
@@ -63,11 +76,16 @@ class Network(session: SessionStore, scope: CoroutineScope) {
         isLenient = true
     }
 
-    /** Shared client (auth header) — also used by Coil for /photos/{id}. */
+    /**
+     * Shared client — also used by Coil for /photos/{id} AND external model images (Wikimedia).
+     * [AuthInterceptor] only attaches the bearer token when the host is our API host, so the token
+     * never leaks to third-party image hosts.
+     */
     val baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .addInterceptor(UserAgentInterceptor())
         .addInterceptor(AuthInterceptor(session, scope))
         .build()
 

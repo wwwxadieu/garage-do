@@ -1,5 +1,6 @@
 import { z, type ZodTypeAny } from 'zod';
 import { ApiError, notFound } from './errors.js';
+import { STYLES } from './catalog/style.js';
 
 const FIELD_VI: Record<string, string> = {
   email: 'Email',
@@ -24,6 +25,7 @@ const FIELD_VI: Record<string, string> = {
   position: 'Vị trí',
   text: 'Nội dung',
   kind: 'Loại ảnh',
+  style: 'Kiểu xe',
 };
 
 export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S> {
@@ -57,3 +59,5 @@ export const optText = (max: number) =>
     .nullish()
     .transform((v) => (v === undefined ? undefined : v === null || v === '' ? null : v));
 export const uuid = z.string().regex(UUID_RE);
+/** Bike style enum (API.md v1.1). Invalid → 400 "Kiểu xe không hợp lệ". */
+export const styleEnum = z.enum(STYLES);

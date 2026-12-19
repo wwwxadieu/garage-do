@@ -28,6 +28,16 @@ export interface Brand {
   name: string;
 }
 
+export type BikeStyle =
+  | 'sport' | 'naked' | 'scooter' | 'underbone' | 'adventure'
+  | 'touring' | 'cruiser' | 'classic' | 'offroad' | 'other';
+
+export interface StyleCount {
+  key: BikeStyle;
+  label: string;
+  count: number;
+}
+
 export interface BikeModel {
   id: string;
   brandId: string;
@@ -36,6 +46,10 @@ export interface BikeModel {
   type: string | null;
   years: string | null;
   cc: number | null;
+  style: BikeStyle;
+  imageUrl: string | null;
+  imageCredit: string | null;
+  imageSourceUrl: string | null;
 }
 
 export interface Bike {
@@ -47,6 +61,8 @@ export interface Bike {
   color: string | null;
   nickname: string | null;
   coverPhotoId: string | null;
+  style: BikeStyle;
+  modelImageUrl: string | null;
   noteCount: number;
   createdAt: string;
   updatedAt: string;
@@ -126,4 +142,5 @@ export interface BikeInput {
   year?: number | null;
   color?: string | null;
   nickname?: string | null;
+  style?: BikeStyle;
 }

@@ -1,4 +1,4 @@
-import type { NoteStatus, PartStatus } from './types';
+import type { BikeStyle, NoteStatus, PartStatus } from './types';
 
 /** 18450000 -> "18.450.000" */
 export function thousands(v: number): string {
@@ -97,3 +97,24 @@ export function parsePrice(input: string): number | null {
   if (!/^\d+$/.test(digits)) return null;
   return parseInt(digits, 10);
 }
+
+/** Bike styles in API enum order, with Vietnamese labels. */
+export const STYLES: { key: BikeStyle; label: string }[] = [
+  { key: 'sport', label: 'Sport' },
+  { key: 'naked', label: 'Naked' },
+  { key: 'scooter', label: 'Tay ga' },
+  { key: 'underbone', label: 'Xe số / Côn tay' },
+  { key: 'adventure', label: 'Adventure' },
+  { key: 'touring', label: 'Touring' },
+  { key: 'cruiser', label: 'Cruiser' },
+  { key: 'classic', label: 'Classic / Cafe racer' },
+  { key: 'offroad', label: 'Cào cào / Offroad' },
+  { key: 'other', label: 'Khác' },
+];
+
+export const STYLE_LABEL = Object.fromEntries(STYLES.map((s) => [s.key, s.label])) as Record<BikeStyle, string>;
+
+export const styleLabel = (k: string | null | undefined) => STYLE_LABEL[(k ?? 'other') as BikeStyle] ?? 'Khác';
+
+/** Normalises an unknown/missing style (older server) to 'other'. */
+export const styleOf = (k: string | null | undefined): BikeStyle => (k && k in STYLE_LABEL ? (k as BikeStyle) : 'other');

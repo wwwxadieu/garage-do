@@ -24,6 +24,8 @@ export interface BikeRow {
   color: string | null;
   nickname: string | null;
   cover_photo_id: string | null;
+  style: string;
+  model_image_url: string | null;
   note_count: number;
   created_at: Date;
   updated_at: Date;
@@ -37,6 +39,8 @@ export const toBike = (r: BikeRow) => ({
   color: r.color,
   nickname: r.nickname,
   coverPhotoId: r.cover_photo_id,
+  style: r.style ?? 'other',
+  modelImageUrl: r.model_image_url ?? null,
   noteCount: Number(r.note_count ?? 0),
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),

@@ -66,8 +66,9 @@ class GarageRepository(
     // ---------- Catalog ----------
     suspend fun catalogStatus() = call { api.catalogStatus() }
     suspend fun brands() = call { api.brands() }
-    suspend fun models(brandId: String?, q: String?) =
-        call { api.models(brandId, q?.trim()?.takeIf { it.isNotEmpty() }) }
+    suspend fun models(brandId: String?, q: String?, style: String? = null) =
+        call { api.models(brandId, q?.trim()?.takeIf { it.isNotEmpty() }, style) }
+    suspend fun styles() = call { api.styles() }
     suspend fun refreshCatalog() = call { api.refreshCatalog() }
 
     // ---------- Bikes ----------
@@ -75,6 +76,9 @@ class GarageRepository(
 
     suspend fun createBike(req: CreateBikeRequest): ApiResult<Bike> =
         call { api.createBike(req) }.onOk { notifyChanged(DataChange.Bikes, DataChange.Stats) }
+
+    suspend fun setBikeStyle(id: String, style: String): ApiResult<Bike> =
+        call { api.updateBike(id, UpdateBikeRequest(style = style)) }.onOk { notifyChanged(DataChange.Bikes) }
 
     suspend fun deleteBike(id: String): ApiResult<Unit> =
         callUnit { api.deleteBike(id) }.onOk { notifyChanged(DataChange.Bikes, DataChange.Notes, DataChange.Stats) }

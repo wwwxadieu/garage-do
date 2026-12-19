@@ -54,7 +54,30 @@ data class BikeModel(
     val type: String? = null,
     val years: String? = null,
     val cc: Int? = null,
-)
+    /** Bike style enum (see [BikeStyles]); unknown/missing → "other". */
+    val style: String = BikeStyles.OTHER,
+    /** Absolute https URL (Wikimedia) — external host, loaded without auth. */
+    val imageUrl: String? = null,
+    val imageCredit: String? = null,
+    val imageSourceUrl: String? = null,
+) {
+    val styleKey: String get() = BikeStyles.normalize(style)
+}
+
+/** GET /catalog/styles item. */
+@Serializable
+data class StyleCount(val key: String = BikeStyles.OTHER, val label: String = "", val count: Int = 0)
+
+/** Style enum keys in API order (v1.1). Labels live in ui.common.Labels. */
+object BikeStyles {
+    const val OTHER = "other"
+    val KEYS: List<String> = listOf(
+        "sport", "naked", "scooter", "underbone", "adventure",
+        "touring", "cruiser", "classic", "offroad", OTHER,
+    )
+
+    fun normalize(key: String?): String = if (key != null && key in KEYS) key else OTHER
+}
 
 // ---------- Bikes ----------
 @Serializable
@@ -70,7 +93,11 @@ data class Bike(
     val noteCount: Int = 0,
     val createdAt: String? = null,
     val updatedAt: String? = null,
+    val style: String = BikeStyles.OTHER,
+    /** From the linked catalog model; null for manual bikes. External URL. */
+    val modelImageUrl: String? = null,
 ) {
+    val styleKey: String get() = BikeStyles.normalize(style)
     val displayName: String
         get() = nickname?.takeIf { it.isNotBlank() } ?: "$brandName $modelName".trim()
     val fullModel: String
@@ -85,7 +112,12 @@ data class CreateBikeRequest(
     val year: Int? = null,
     val color: String? = null,
     val nickname: String? = null,
+    /** Optional; omitted (null) → server copies the model's style, or "other" for manual bikes. */
+    val style: String? = null,
 )
+
+@Serializable
+data class UpdateBikeRequest(val style: String? = null)
 
 // ---------- Notes ----------
 object NoteStatus {
