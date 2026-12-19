@@ -30,7 +30,7 @@ export const meRoutes: FastifyPluginAsync<{ sql: Sql }> = async (app, { sql }) =
       SELECT
         (SELECT count(*) FROM bikes WHERE owner_id = ${req.userId}) AS bikes,
         (SELECT count(*) FROM notes WHERE owner_id = ${req.userId}) AS notes,
-        (SELECT coalesce(sum(price * quantity), 0)::int8 FROM parts
+        (SELECT coalesce(sum(price * quantity + labor_cost), 0)::int8 FROM parts
           WHERE owner_id = ${req.userId} AND status IN ('bought', 'installed')) AS spent`;
     return { bikes: Number(r.bikes), notes: Number(r.notes), spent: Number(r.spent) };
   });

@@ -10,6 +10,7 @@ test('contract example: "Gương gù 350k shop ABC"', () => {
     shop: 'ABC',
     status: 'planned',
     category: 'controls',
+    laborCost: 0,
   });
 });
 
@@ -182,9 +183,62 @@ test('full line with everything', () => {
     shop: 'Shop2Banh',
     status: 'bought',
     category: 'suspension',
+    laborCost: 0,
   });
 });
 
 test('only a price → empty name (route rejects it)', () => {
   assert.equal(parseQuickAdd('350k').name, '');
+});
+
+// ---------- v1.2: labor cost ----------
+test('labor: "công 200k" / "tiền công 200k" go to laborCost, not price', () => {
+  const a = parseQuickAdd('Pô SC 4tr5 công 200k');
+  assert.equal(a.name, 'Pô SC');
+  assert.equal(a.price, 4_500_000);
+  assert.equal(a.laborCost, 200_000);
+
+  const b = parseQuickAdd('Phuộc YSS 3tr tiền công 300k shop Hùng Motor đã lắp');
+  assert.deepEqual(b, {
+    name: 'Phuộc YSS',
+    price: 3_000_000,
+    quantity: 1,
+    shop: 'Hùng Motor',
+    status: 'installed',
+    category: 'suspension',
+    laborCost: 300_000,
+  });
+});
+
+test('labor before the price, after the shop, without diacritics and with units', () => {
+  assert.deepEqual(
+    [parseQuickAdd('Đèn bi cầu công 150k 1tr2').laborCost, parseQuickAdd('Đèn bi cầu công 150k 1tr2').price],
+    [150_000, 1_200_000],
+  );
+  const c = parseQuickAdd('Gương gù 350k shop ABC công 50k');
+  assert.equal(c.shop, 'ABC');
+  assert.equal(c.price, 350_000);
+  assert.equal(c.laborCost, 50_000);
+  assert.equal(parseQuickAdd('Mam RCB 4tr tien cong 1tr').laborCost, 1_000_000);
+  assert.equal(parseQuickAdd('Mam RCB 4tr tien cong 1tr').price, 4_000_000);
+  assert.equal(parseQuickAdd('Nồi Kitaco 2tr công lắp: 250.000đ').laborCost, 250_000);
+  assert.equal(parseQuickAdd('Nồi Kitaco 2tr công lắp: 250.000đ').name, 'Nồi Kitaco');
+  assert.equal(parseQuickAdd('Sên nhông công 80 nghìn').laborCost, 80_000);
+});
+
+test('labor: no price after the marker → not labor, default 0', () => {
+  const a = parseQuickAdd('Pô công nghệ mới 2tr');
+  assert.equal(a.laborCost, 0);
+  assert.equal(a.price, 2_000_000);
+  assert.equal(a.name, 'Pô công nghệ mới');
+  assert.equal(parseQuickAdd('Gương gù 350k').laborCost, 0);
+  // only labor, no part price
+  const b = parseQuickAdd('Thay nhớt công 50k');
+  assert.equal(b.price, 0);
+  assert.equal(b.laborCost, 50_000);
+  assert.equal(b.name, 'Thay nhớt');
+});
+
+test('labor-only line has no name → route rejects it', () => {
+  assert.equal(parseQuickAdd('công 200k').name, '');
 });

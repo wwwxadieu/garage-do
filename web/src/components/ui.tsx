@@ -142,9 +142,12 @@ export function Avatar({ name, size = 56 }: { name: string; size?: number }) {
   );
 }
 
-/** Bottom sheet on phones, centered dialog on larger screens. */
+/** Open modals, innermost last: only the top one handles Escape/Tab, and body scroll unlocks when all are closed. */
+const modalStack: object[] = [];
+
+/** Bottom sheet on phones, centered dialog on larger screens. Can be nested (e.g. a sheet opened from an editor). */
 export function Modal({
-  open, onClose, title, subtitle, children, footer, labelledBy,
+  open, onClose, title, subtitle, children, footer, labelledBy, className,
 }: {
   open: boolean;
   onClose: () => void;
@@ -153,6 +156,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   labelledBy?: string;
+  className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -162,7 +166,10 @@ export function Modal({
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
+    const token = {};
+    modalStack.push(token);
     const onKey = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== token) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         closeRef.current();
@@ -192,14 +199,16 @@ export function Modal({
     return () => {
       window.clearTimeout(t);
       document.removeEventListener('keydown', onKey);
-      document.body.classList.remove('no-scroll');
+      const i = modalStack.indexOf(token);
+      if (i >= 0) modalStack.splice(i, 1);
+      if (modalStack.length === 0) document.body.classList.remove('no-scroll');
       prev?.focus?.();
     };
   }, [open]);
   if (!open) return null;
   return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={ref} tabIndex={-1}>
+      <div className={`modal${className ? ' ' + className : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={ref} tabIndex={-1}>
         <header className="modal-head">
           <button type="button" className="icon-btn" aria-label="Đóng" onClick={onClose}>
             <IconClose />

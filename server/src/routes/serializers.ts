@@ -1,4 +1,5 @@
 /** DB row → API JSON (field names exactly as in API.md). */
+import { maxFine } from '../legal/rules.js';
 
 const iso = (d: Date | string | null | undefined) => (d == null ? null : new Date(d).toISOString());
 
@@ -58,10 +59,26 @@ export interface PartRow {
   status: string;
   note: string | null;
   position: number;
+  labor_cost: number;
+  install_note: string | null;
+  warranty_until: string | Date | null;
+  stock_part: string | null;
+  stock_note: string | null;
+  legal_risk: string;
+  legal_rule_key: string | null;
+  legal_auto: boolean;
   created_at: Date;
   updated_at: Date;
 }
-export const toPart = (r: PartRow) => ({
+const ymd = (d: string | Date | null | undefined): string | null => {
+  if (d == null) return null;
+  if (typeof d === 'string') return d.slice(0, 10);
+  // Fallback if a driver ever returns a Date: format the calendar date it was built from (local).
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+/** `photos` (kinds part + receipt) is included when given (Note detail, PATCH, POST → []). */
+export const toPart = (r: PartRow, photos?: PhotoRow[]) => ({
   id: r.id,
   noteId: r.note_id,
   name: r.name,
@@ -73,8 +90,17 @@ export const toPart = (r: PartRow) => ({
   status: r.status,
   note: r.note,
   position: r.position,
+  laborCost: Number(r.labor_cost ?? 0),
+  installNote: r.install_note ?? null,
+  warrantyUntil: ymd(r.warranty_until),
+  stockPart: r.stock_part ?? null,
+  stockNote: r.stock_note ?? null,
+  legalRisk: r.legal_risk ?? 'none',
+  legalRuleKey: r.legal_rule_key ?? null,
+  legalAuto: Boolean(r.legal_auto),
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),
+  ...(photos ? { photos: photos.map(toPhoto) } : {}),
 });
 
 export interface PhotoRow {
@@ -113,6 +139,13 @@ export interface NoteSummaryRow {
   installed_total: number;
   bought_total: number;
   planned_total: number;
+  labor_total: number;
+  high_count: number;
+  low_count: number;
+  high_rule_keys: (string | null)[] | null;
+  stock_kept: number;
+  stock_sold: number;
+  stock_discarded: number;
   updated_at: Date;
 }
 
@@ -136,5 +169,16 @@ export const toNoteSummary = (r: NoteSummaryRow) => ({
   plannedCount: Number(r.planned_count),
   total: Number(r.total),
   spent: Number(r.spent),
+  laborTotal: Number(r.labor_total ?? 0),
+  legal: {
+    highCount: Number(r.high_count ?? 0),
+    lowCount: Number(r.low_count ?? 0),
+    maxFine: maxFine(r.high_rule_keys ?? []),
+  },
+  stockSummary: {
+    kept: Number(r.stock_kept ?? 0),
+    sold: Number(r.stock_sold ?? 0),
+    discarded: Number(r.stock_discarded ?? 0),
+  },
   updatedAt: iso(r.updated_at),
 });

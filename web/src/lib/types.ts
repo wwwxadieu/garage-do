@@ -70,7 +70,9 @@ export interface Bike {
 
 export type NoteStatus = 'planning' | 'in_progress' | 'done';
 export type PartStatus = 'planned' | 'bought' | 'installed';
-export type PhotoKind = 'before' | 'after' | 'part' | 'bike';
+export type PhotoKind = 'before' | 'after' | 'part' | 'bike' | 'receipt';
+export type StockPart = 'kept' | 'sold' | 'discarded';
+export type LegalRisk = 'none' | 'low' | 'high' | 'unknown';
 
 export interface NoteSummary {
   id: string;
@@ -101,6 +103,17 @@ export interface Part {
   position: number;
   createdAt: string;
   updatedAt: string;
+  // v1.2 (optional so an older server still type-checks at runtime)
+  laborCost?: number;
+  installNote?: string | null;
+  warrantyUntil?: string | null;
+  stockPart?: StockPart | null;
+  stockNote?: string | null;
+  legalRisk?: LegalRisk;
+  legalRuleKey?: string | null;
+  legalAuto?: boolean;
+  /** Kinds part + receipt (Note detail only). */
+  photos?: Photo[];
 }
 
 export interface Photo {
@@ -122,6 +135,30 @@ export interface Note extends NoteSummary {
   installedTotal: number;
   boughtTotal: number;
   plannedTotal: number;
+  laborTotal?: number;
+  legal?: { highCount: number; lowCount: number; maxFine: number };
+  stockSummary?: { kept: number; sold: number; discarded: number };
+}
+
+export interface LegalRule {
+  key: string;
+  title: string;
+  risk: 'high' | 'low';
+  article: string;
+  who: string;
+  fineMin: number;
+  fineMax: number;
+  extra?: string | null;
+  sourceUrl: string;
+  keywords: string[];
+  categories?: string[];
+}
+
+export interface LegalRules {
+  updatedAt: string;
+  source: string;
+  disclaimer: string;
+  rules: LegalRule[];
 }
 
 export interface PartInput {
@@ -133,6 +170,16 @@ export interface PartInput {
   link: string | null;
   status: PartStatus;
   note: string | null;
+  laborCost?: number;
+  installNote?: string | null;
+  warrantyUntil?: string | null;
+  stockPart?: StockPart | null;
+  stockNote?: string | null;
+  /** Omit to keep the server's suggestion; null + legalRisk to set manually. */
+  legalRuleKey?: string | null;
+  legalRisk?: LegalRisk;
+  /** PATCH only: true = drop a manual choice and let the server re-suggest. */
+  legalAuto?: boolean;
 }
 
 export interface BikeInput {

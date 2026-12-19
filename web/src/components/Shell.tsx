@@ -1,3 +1,4 @@
+import { FEATURES } from '../lib/features';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { useGarage } from '../lib/garage';
@@ -37,7 +38,7 @@ export function Shell() {
         </nav>
         <div className="side-bikes">
           <div className="eyebrow muted">XE CỦA TÔI</div>
-          {ownedStyles.length > 1 && (
+          {FEATURES.garageStyleFilter && ownedStyles.length > 1 && (
             <StyleChips className="side-chips" options={ownedStyles} value={styleFilter} onChange={setStyleFilter} label="Lọc xe theo kiểu" />
           )}
           {visibleBikes?.map((b) => {

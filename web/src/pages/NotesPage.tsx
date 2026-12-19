@@ -1,3 +1,4 @@
+import { FEATURES } from '../lib/features';
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
@@ -71,7 +72,7 @@ export default function NotesPage() {
         <IconSearch size={20} />
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Tìm theo tên ghi chú, xe…" />
       </label>
-      {ownedStyles.length > 1 && (
+      {FEATURES.garageStyleFilter && ownedStyles.length > 1 && (
         <StyleChips className="scroll-chips" options={ownedStyles} value={styleFilter} onChange={setStyleFilter} label="Lọc ghi chú theo kiểu xe" />
       )}
       {!bikes && bikesError && <ErrorBox message={bikesError} onRetry={reloadBikes} />}

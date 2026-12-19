@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
+import { FEATURES } from '../lib/features';
 import { useGarage } from '../lib/garage';
+import { laborOf, RISK_LABEL, STOCK_LABEL, useLegalRules } from '../lib/legal';
 import { categoryLabel, clock, money, moneyShort, nextStatus, NOTE_STATUS_LABEL, PART_STATUS_LABEL } from '../lib/format';
 import { downscaleImage, forgetPhoto } from '../lib/photos';
 import type { Note, Part, PartStatus, Photo } from '../lib/types';
 import {
   IconBack, IconCamera, IconCheck, IconCopy, IconDownload, IconEdit, IconExternal, IconMore, IconPlus, IconShop, IconTrash,
 } from './Icons';
+import { LegalCard, PartBadges, StockCard } from './Legal';
 import { PartEditor } from './PartEditor';
 import { useToast } from './Toast';
 import { AuthImage, ConfirmDialog, ErrorBox, Menu, ProgressBar, Spinner, StatusChip, useIsDesktop } from './ui';
@@ -36,9 +39,13 @@ function exportCsv(note: Note, parts: Part[]) {
     return /[",\r\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const rows = [
-    ['Hạng mục', 'Món đồ', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Shop', 'Link', 'Trạng thái', 'Ghi chú'],
+    ['Hạng mục', 'Món đồ', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Tiền công', 'Shop', 'Link', 'Trạng thái', 'Hết bảo hành', 'Đồ zin', 'Rủi ro pháp lý', 'Ghi chú'],
     ...parts.map((p) => [
-      categoryLabel(p.category), p.name, p.quantity, p.price, p.price * p.quantity, p.shop, p.link, PART_STATUS_LABEL[p.status], p.note,
+      categoryLabel(p.category), p.name, p.quantity, p.price, p.price * p.quantity, laborOf(p), p.shop, p.link, PART_STATUS_LABEL[p.status],
+      p.warrantyUntil ?? null,
+      p.stockPart ? STOCK_LABEL[p.stockPart] + (p.stockNote ? ` (${p.stockNote})` : '') : null,
+      p.legalRisk ? RISK_LABEL[p.legalRisk] : null,
+      p.note,
     ]),
   ];
   const csv = '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\r\n');
@@ -254,10 +261,17 @@ export function NoteDetail({
 
   // ---------- photos ----------
   const photoOf = (kind: 'before' | 'after') => note?.photos.find((p) => p.kind === kind) ?? null;
+  const photosOfPart = (partId: string): Photo[] => {
+    const own = note?.parts.find((p) => p.id === partId)?.photos;
+    const list = [...(own ?? []), ...(note?.photos.filter((p) => p.partId === partId) ?? [])];
+    const seen = new Set<string>();
+    return list.filter((p) => !seen.has(p.id) && !!seen.add(p.id));
+  };
   const partPhoto = (partId: string): Photo | null => {
-    const list = note?.photos.filter((p) => p.partId === partId) ?? [];
+    const list = photosOfPart(partId).filter((p) => p.kind === 'part');
     return list.length ? list[list.length - 1] : null;
   };
+  const receiptsOf = (partId: string): Photo[] => photosOfPart(partId).filter((p) => p.kind === 'receipt');
 
   const upload = async (kind: 'before' | 'after', file: File) => {
     setUploading(kind);
@@ -323,6 +337,13 @@ export function NoteDetail({
 
   const allParts = useMemo(() => (note?.parts ?? []).filter((p) => !pendingDeletes.has(p.id)), [note, pendingDeletes]);
   const parts = filter === 'all' ? allParts : allParts.filter((p) => p.status === filter);
+  const legalSummary = useMemo(() => {
+    if (note?.legal) return note.legal;
+    const ps = note?.parts ?? [];
+    return { highCount: ps.filter((p) => p.legalRisk === 'high').length, lowCount: ps.filter((p) => p.legalRisk === 'low').length, maxFine: 0 };
+  }, [note]);
+  const hasLegal = legalSummary.highCount + legalSummary.lowCount > 0;
+  const legalRules = useLegalRules(hasLegal);
 
   if (loadError) {
     return (
@@ -344,11 +365,14 @@ export function NoteDetail({
     <SaveIndicator state={save} onRetry={saveNow} />
   );
 
+  const deleteItem = { label: 'Xoá ghi chú', onClick: () => setConfirmDelete(true), danger: true, icon: <IconTrash size={18} /> };
   const menuItems = [
-    { label: 'Nhân bản gói', onClick: duplicate, icon: <IconCopy size={18} /> },
+    ...(FEATURES.duplicateNote ? [{ label: 'Nhân bản gói', onClick: duplicate, icon: <IconCopy size={18} /> }] : []),
     { label: 'Xuất danh sách (CSV)', onClick: () => exportCsv(note, allParts), icon: <IconDownload size={18} /> },
-    { label: 'Xoá ghi chú', onClick: () => setConfirmDelete(true), danger: true, icon: <IconTrash size={18} /> },
+    deleteItem,
   ];
+  const laborTotal = note.laborTotal ?? note.parts.reduce((a, p) => a + laborOf(p), 0);
+  const openPart = (p: Part) => setEditor({ open: true, part: p });
 
   const editorSubtitle = `${title || note.title} · ${note.bikeName}`;
   const titleInput = (
@@ -389,6 +413,7 @@ export function NoteDetail({
         <div>
           <div className="muted small">{isDesktop ? 'Tổng chi phí' : 'Tổng chi phí gói'}</div>
           <div className="mono cost-total">{money(note.total)}</div>
+          {laborTotal > 0 && <div className="muted xsmall-plus cost-labor">gồm tiền công <span className="mono">{money(laborTotal)}</span></div>}
         </div>
         <div className="right">
           <div className="muted small">Đã chi</div>
@@ -442,6 +467,20 @@ export function NoteDetail({
       ? <div className="empty-box">Không có món nào ở trạng thái này.</div>
       : null;
 
+  const infoCards = (hasLegal || allParts.some((p) => p.stockPart)) && (
+    <div className={`info-cards${hasLegal && allParts.some((p) => p.stockPart) ? ' two' : ''}`}>
+      {hasLegal && <LegalCard parts={allParts} summary={legalSummary} rules={legalRules} onOpenPart={openPart} />}
+      <StockCard parts={allParts} onOpenPart={openPart} />
+    </div>
+  );
+
+  const priceCell = (p: Part) => (
+    <>
+      {p.price > 0 ? money(p.price * p.quantity) : <span className="muted small">Chưa có giá</span>}
+      {laborOf(p) > 0 && <div className="labor-line">+ công {money(laborOf(p))}</div>}
+    </>
+  );
+
   const editorEl = (
     <PartEditor
       open={editor.open}
@@ -451,6 +490,7 @@ export function NoteDetail({
       subtitle={editorSubtitle}
       shops={shops}
       existingPhoto={editor.part ? partPhoto(editor.part.id) : null}
+      receipts={editor.part ? receiptsOf(editor.part.id) : []}
       onSaved={() => {
         afterPartChange();
         loadShops();
@@ -486,9 +526,11 @@ export function NoteDetail({
           </div>
           <div className="row gap-s wrap">
             <span className={`chip-note n-${note.status} self-center`}>{NOTE_STATUS_LABEL[note.status]}</span>
-            <button type="button" className="btn btn-secondary" onClick={duplicate} disabled={busyAction}>Nhân bản gói</button>
+            {FEATURES.duplicateNote && (
+              <button type="button" className="btn btn-secondary" onClick={duplicate} disabled={busyAction}>Nhân bản gói</button>
+            )}
             <button type="button" className="btn btn-secondary" onClick={() => exportCsv(note, allParts)}>Xuất danh sách</button>
-            <Menu label="Thêm thao tác" icon={<IconMore />} buttonClass="icon-btn bordered" items={[menuItems[2]]} />
+            <Menu label="Thêm thao tác" icon={<IconMore />} buttonClass="icon-btn bordered" items={[deleteItem]} />
             <button type="button" className="btn btn-primary" onClick={() => setEditor({ open: true, part: null })}>+ THÊM MÓN ĐỒ</button>
           </div>
         </header>
@@ -536,6 +578,7 @@ export function NoteDetail({
                             {p.quantity > 1 && <span className="muted mono xsmall"> ×{p.quantity}</span>}
                           </button>
                           {p.note && <div className="muted xsmall ellipsis-2">{p.note}</div>}
+                          <PartBadges part={p} />
                         </th>
                         <td>
                           {href ? (
@@ -546,9 +589,7 @@ export function NoteDetail({
                             <span className={p.shop ? '' : 'muted'}>{p.shop || '—'}</span>
                           )}
                         </td>
-                        <td className="num mono">
-                          {p.price > 0 ? money(p.price * p.quantity) : <span className="muted">Chưa có giá</span>}
-                        </td>
+                        <td className="num mono">{priceCell(p)}</td>
                         <td><StatusChip status={p.status} onClick={() => cycle(p)} /></td>
                         <td className="actions">
                           <button type="button" className="icon-btn ghost" aria-label={`Sửa ${p.name}`} onClick={() => setEditor({ open: true, part: p })}>
@@ -567,6 +608,7 @@ export function NoteDetail({
           )}
           {quickAdd}
         </section>
+        {infoCards}
         {editorEl}
         {confirmEl}
       </div>
@@ -580,9 +622,11 @@ export function NoteDetail({
       <header className="row between align-center">
         {embedded ? <span /> : <BackLink iconOnly />}
         <div className="row gap-s">
-          <button type="button" className="icon-btn" aria-label="Nhân bản gói" onClick={duplicate} disabled={busyAction}>
-            <IconCopy />
-          </button>
+          {FEATURES.duplicateNote && (
+            <button type="button" className="icon-btn" aria-label="Nhân bản gói" onClick={duplicate} disabled={busyAction}>
+              <IconCopy />
+            </button>
+          )}
           <Menu label="Thêm thao tác" icon={<IconMore />} items={menuItems} />
         </div>
       </header>
@@ -637,9 +681,10 @@ export function NoteDetail({
                     )}
                   </div>
                 )}
+                <PartBadges part={p} />
               </div>
               <div className="part-side">
-                <div className="mono price">{p.price > 0 ? money(p.price * p.quantity) : <span className="muted small">Chưa có giá</span>}</div>
+                <div className="mono price">{priceCell(p)}</div>
                 <StatusChip status={p.status} onClick={() => cycle(p)} />
               </div>
             </div>
@@ -647,6 +692,7 @@ export function NoteDetail({
         })}
         {quickAdd}
       </section>
+      {infoCards}
       {editorEl}
       {confirmEl}
     </div>

@@ -2,6 +2,7 @@ import { loadConfig } from './config.js';
 import { createSql, migrate } from './db.js';
 import { buildApp } from './app.js';
 import { CatalogService } from './catalog/service.js';
+import { backfillPartLegal } from './legal/backfill.js';
 
 async function main() {
   const config = loadConfig(); // throws (→ exit 1) on bad production config
@@ -25,6 +26,8 @@ async function main() {
       attempt++;
       try {
         await migrate(sql, (m) => app.log.info(m));
+        const n = await backfillPartLegal(sql);
+        if (n) app.log.info(`[legal] back-filled legal hints for ${n} parts`);
         ready = true;
         app.log.info('database ready');
         break;

@@ -107,3 +107,52 @@ Clarifications made while implementing v1.1 in `server/`. No v1.0 field was rena
 6. **PATCH /bikes/:id**: if `modelId` changes to another catalog model and `style` is omitted, the bike takes the new model's style. Setting `modelId: null` keeps the current style. An explicit `style` always wins (POST and PATCH).
 7. **Back-fill**: migration 002 back-fills `bikes.style` from the linked model (using the model's seed type), and once per database after the curated seed styles are loaded, bikes created before migration 002 that are still `other` take their model's style (covers models whose seed type, e.g. "Mini", did not map to a style).
 8. **Bike.modelImageUrl** is `null` for manual bikes and also while the linked model has no image yet; it fills in by itself once the background lookup finds one.
+
+## v1.2 — Survey-driven part fields (added 2026-12-19)
+Source: user research doc "Khảo sát người dùng Garage Độ" (legal fear 17%, fit/compatibility 15%, fake parts 10%, stock parts 9%, labor/price 9% of 128 forum posts). Web only; Android frozen.
+
+### Part gains
+- `laborCost` Int ≥ 0 (VND, default 0) — tiền công lắp, separate from `price`. Totals: `total` = Σ(price*quantity + laborCost); `spent` = same over bought|installed; Note adds `laborTotal`. /me/stats `spent` includes labor.
+- `installNote` String? (≤ 2000) — ghi chú lắp đặt: vừa đời xe nào, có chế pát không, ai lắp.
+- `warrantyUntil` String? (YYYY-MM-DD) — ngày hết bảo hành.
+- `stockPart` String? enum `kept` (Đang giữ đồ zin) | `sold` (Đã bán đồ zin) | `discarded` (Đã bỏ) | null (không thay đồ zin / không áp dụng).
+- `stockNote` String? (≤ 500) — đồ zin để ở đâu / bán bao nhiêu.
+- `legalRisk` enum `none` (Không rủi ro) | `low` (Ít rủi ro) | `high` (Dễ bị phạt) | `unknown` (Chưa rõ) — default computed by server from `legalRuleKey`.
+- `legalRuleKey` String? — key into GET /legal/rules; server auto-suggests on create/quick-add from category + name keywords when client sends none; client may override (PATCH `legalRuleKey: null` + `legalRisk` to set manually).
+- `legalAuto` Boolean (read-only) — true when the current rule came from the server's suggestion.
+- Photos: new kind `receipt` (ảnh hoá đơn / tem chống giả / phiếu bảo hành) — requires `partId`, many allowed per part (unlike before/after). Part DTO adds `photos: [Photo]` (kinds part + receipt) in Note detail.
+
+### Note gains
+- `laborTotal` Int, `legal: { highCount, lowCount, maxFine }` where `maxFine` = Σ over distinct rules of parts with legalRisk=high of the rule's `fineMax` (VND) — "mức phạt tối đa nếu bị kiểm tra".
+- `stockSummary: { kept, sold, discarded }` counts.
+
+### GET /legal/rules (public to logged-in users)
+`{ updatedAt: "2026-12-19", source: "Nghị định 168/2024/NĐ-CP (sửa đổi bởi NĐ 238/2026/NĐ-CP)", disclaimer: "Thông tin tham khảo, không phải tư vấn pháp lý.", rules: [ { key, title, risk ("high"|"low"), article, who ("Chủ xe"|"Người điều khiển"), fineMin, fineMax, extra?, sourceUrl, keywords: [String], categories: [category] } ] }`
+Seed rules (from the research doc's fine table):
+- `structure_change` high — Tự ý thay đổi khung, máy, hình dáng, kích thước, đặc tính (pô đổi kết cấu, lốp/vành sai cỡ, cắt đuôi, chế khung) — Đ32 k8 điểm b — Chủ xe — 4.000.000–6.000.000 — keywords: chế khung, cắt đuôi, đuôi cụt, lốp to, vành, mâm, độ máy, lên nòng, swingarm, gắp — categories: suspension, wheels, engine, body
+- `exhaust` high — Pô không đạt quy chuẩn khí thải/tiếng ồn hoặc không có giảm thanh — Đ14 k2 điểm d — Người điều khiển — 2.000.000–3.000.000 — keywords: pô, po, ống xả, lon pô, cổ pô, tiêu pô — categories: exhaust
+- `horn` high — Còi không đúng quy chuẩn — Đ14 k2 điểm đ — Người điều khiển — 2.000.000–3.000.000 — keywords: còi, kèn — categories: electrical
+- `lights` low — Đèn chiếu sáng không đúng thiết kế, lắp đèn chiếu về phía sau, thiếu gương trái/xi nhan — Đ14 k1 — Người điều khiển — 400.000–600.000 — keywords: đèn, bi cầu, led, xenon, trợ sáng, xi nhan, gương — categories: electrical, controls
+- `light_sound_device` high — Lắp thiết bị âm thanh, ánh sáng gây mất trật tự ATGT — Đ32 k3 điểm c — Chủ xe — 800.000–1.000.000 — keywords: loa, đèn chớp, đèn nháy, stop nháy, đèn gầm
+- `paint_color` low — Đổi màu sơn không đúng giấy đăng ký — Đ32 k1 điểm a — Chủ xe — 200.000–300.000 — keywords: sơn, đổi màu, dàn áo màu — categories: body
+- `plate` high — Biển số sai vị trí, bị che, bẻ cong, sửa chữ số — Đ14 k3 điểm b — Người điều khiển — 4.000.000–6.000.000 — extra: Trừ 6 điểm GPLX — keywords: biển số, pát biển, bảng số, che biển
+Matching: first rule whose keyword appears in the folded (no diacritics, lowercase) part name; else category-only match for suspension/wheels/engine → `structure_change` risk `unknown` (rule kept as hint, legalAuto true); nothing → `none`. Parts with categories controls (bao tay, gác chân, tay thắng), decals/tem without color change → `none`.
+
+### UI scope changes (web)
+- Hide garage style filter chips and "Nhân bản" (keep code behind a flag `FEATURES.garageStyleFilter=false`, `FEATURES.duplicateNote=false`).
+
+### v1.2 changes by backend
+Clarifications made while implementing v1.2 in `server/`. No v1.0/v1.1 field was renamed or removed; `GET /health` still reports `version: "1.0.0"`.
+
+1. **Totals**: `installedTotal`, `boughtTotal`, `plannedTotal` also include `laborCost` (so they still add up to `total`). `laborTotal` = Σ laborCost of all parts (any status).
+2. **Note aggregates everywhere**: `laborTotal`, `legal`, `stockSummary` are also in every `NoteSummary` (GET /bikes/:id/notes), not only in Note detail. `legal.maxFine` counts only high-risk parts that have a `legalRuleKey` (a manual `legalRisk: "high"` without a rule adds to `highCount` but not to `maxFine`).
+3. **Part.photos**: present in Note detail and in the responses of `PATCH /parts/:id` (current part+receipt photos, oldest first) and `POST /notes/:id/parts` / quick-add (`[]`). `Note.photos` keeps its v1.0 meaning (before/after/part) — receipts appear only under their part.
+4. **Receipt upload**: `kind=receipt` requires `partId` (noteId alone → 400 "Thiếu partId cho ảnh hoá đơn / bảo hành"); response `noteId` = the part's note. Unlimited per part.
+5. **Legal matcher** (`server/src/legal/rules.ts`): keywords are matched as whole words; a word typed **with** diacritics must match exactly ("đen" ≠ "đèn", so "Sơn dàn áo đen" → `paint_color`), a word typed without diacritics matches the folded keyword ("po" = "pô", "den" = "đèn"). When several rules match, the **longest keyword wins** (ties → rule order) so "Đèn nháy", "Stop nháy" → `light_sound_device` instead of `lights`. Decal words (`tem`, `decal`, `sticker`, `dán`) without a matching keyword → `none`. Category-only hint applies **only** to structure categories `suspension`, `wheels`, `engine` → `structure_change`/`unknown`. Every other category with no keyword match (`electrical` e.g. ắc quy/sạc/cầu chì, `body` e.g. yên, `exhaust` e.g. lọc gió, `controls`, `brakes`, `other`) → `none`.
+6. **Legal on create / quick-add**: no `legalRuleKey` and no `legalRisk` → suggestion (`legalAuto: true`). Otherwise manual (`legalAuto: false`): `legalRuleKey` alone → that rule's risk (`null` → `none`); `legalRisk` alone → `legalRuleKey: null`.
+7. **Legal on PATCH**: `legalRuleKey` and/or `legalRisk` → manual (`legalAuto: false`); a lone `legalRisk` keeps the current rule key, a lone `legalRuleKey` takes that rule's risk. While `legalAuto` is true, changing `name` or `category` re-suggests. Extension: `legalAuto: true` (without legalRuleKey/legalRisk) drops the manual choice and re-suggests; `legalAuto: false` freezes the current suggestion.
+8. **Validation** (400 `validation`, "<label> không hợp lệ"): `laborCost` integer 0–1 000 000 000 ("Tiền công"), `installNote` ≤ 2000, `stockNote` ≤ 500, `warrantyUntil` real date `YYYY-MM-DD` (1950–2200, "Ngày hết bảo hành"), `stockPart` enum ("Tình trạng đồ zin"), `legalRisk` enum ("Mức rủi ro pháp lý"), unknown `legalRuleKey` ("Quy định"). Nullable v1.2 fields accept `null` or `""` to clear on PATCH.
+9. **Quick-add labor**: `công 200k`, `tiền công 200k`, `công lắp 150k`, `tien cong: 1tr`, `công thợ …` — the marker must be immediately followed by a price (any format); otherwise "công" stays in the name ("Pô công nghệ mới 2tr"). Labor is taken out before shop/price, so it may appear anywhere, also after the shop. A line with only labor and no name → 400.
+10. **Duplicate**: copies `laborCost`, `installNote` and the legal fields; resets `warrantyUntil`, `stockPart`, `stockNote` (and photos, as before).
+11. **Back-fill**: parts created before migration 003 get the server suggestion once per database at boot (`catalog_meta` key `part_legal_backfill`, `legalAuto: true`).
+12. `GET /legal/rules` requires login; `extra` is `null` when absent; `categories` may be `[]` (light_sound_device, plate).

@@ -26,6 +26,14 @@ const FIELD_VI: Record<string, string> = {
   text: 'Nội dung',
   kind: 'Loại ảnh',
   style: 'Kiểu xe',
+  laborCost: 'Tiền công',
+  installNote: 'Ghi chú lắp đặt',
+  warrantyUntil: 'Ngày hết bảo hành',
+  stockPart: 'Tình trạng đồ zin',
+  stockNote: 'Ghi chú đồ zin',
+  legalRisk: 'Mức rủi ro pháp lý',
+  legalRuleKey: 'Quy định',
+  legalAuto: 'Gợi ý pháp lý',
 };
 
 export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S> {

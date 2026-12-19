@@ -1,5 +1,5 @@
 import type {
-  AuthResponse, Bike, BikeInput, BikeModel, BikeStyle, Brand, CatalogStatus, Note, NoteSummary,
+  AuthResponse, Bike, LegalRules, BikeInput, BikeModel, BikeStyle, Brand, CatalogStatus, Note, NoteSummary,
   Part, PartInput, PartStatus, Photo, PhotoKind, Stats, StyleCount, User,
 } from './types';
 
@@ -93,6 +93,12 @@ async function json<T>(method: string, path: string, body?: Body, keepalive = fa
   return (await res.json()) as T;
 }
 
+let legalCache: Promise<LegalRules> | null = null;
+/** Forget session caches (sign-out). */
+export function clearApiCaches() {
+  legalCache = null;
+}
+
 const q = (o: Record<string, string | undefined>) => {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(o)) if (v) p.set(k, v);
@@ -141,6 +147,17 @@ export const api = {
   setPartStatus: (id: string, status: PartStatus) => json<Part>('PATCH', `/parts/${id}`, { status }),
   deletePart: (id: string) => json<void>('DELETE', `/parts/${id}`),
   quickAdd: (noteId: string, text: string) => json<Part>('POST', `/notes/${noteId}/quick-add`, { text }),
+
+  // legal (cached in memory for the session)
+  legalRules: (): Promise<LegalRules> => {
+    if (!legalCache) {
+      legalCache = json<LegalRules>('GET', '/legal/rules');
+      legalCache.catch(() => {
+        legalCache = null;
+      });
+    }
+    return legalCache;
+  },
 
   // photos
   uploadPhoto: (file: Blob, kind: PhotoKind, ids: { noteId?: string; partId?: string; bikeId?: string }) => {

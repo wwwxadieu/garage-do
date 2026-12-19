@@ -1,3 +1,4 @@
+import { FEATURES } from '../lib/features';
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
@@ -135,7 +136,7 @@ export default function GaragePage() {
             Garage còn trống. <Link to="/them-xe" className="link strong">Thêm chiếc xe đầu tiên</Link> để bắt đầu ghi chú độ.
           </EmptyBox>
         )}
-        {ownedStyles.length > 1 && (
+        {FEATURES.garageStyleFilter && ownedStyles.length > 1 && (
           <StyleChips
             className="scroll-chips"
             options={ownedStyles}

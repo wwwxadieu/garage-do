@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, errMsg } from './api';
+import { FEATURES } from './features';
 import { STYLES, styleOf } from './format';
 import type { Bike, BikeStyle, Stats } from './types';
 
@@ -74,7 +75,7 @@ export function GarageProvider({ children }: { children: ReactNode }) {
   }, [bikes]);
 
   // A filter only applies while the user still has 2+ styles and one of them is the filtered style.
-  const styleFilter = ownedStyles.length > 1 && ownedStyles.some((s) => s.key === rawFilter) ? rawFilter : null;
+  const styleFilter = FEATURES.garageStyleFilter && ownedStyles.length > 1 && ownedStyles.some((s) => s.key === rawFilter) ? rawFilter : null;
 
   const visibleBikes = useMemo(
     () => (bikes && styleFilter ? bikes.filter((b) => styleOf(b.style) === styleFilter) : bikes),

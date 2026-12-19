@@ -30,6 +30,8 @@ export interface QuickAddResult {
   shop: string | null;
   status: PartStatus;
   category: Category;
+  /** v1.2: "công 200k" / "tiền công 200k" → tiền công lắp (VND). */
+  laborCost: number;
 }
 
 // Unicode-aware "word" boundaries (JS \b is ASCII-only).
@@ -59,21 +61,44 @@ const VND_BARE = re(`${L}(\\d{5,})${R}`); // ≥ 10.000 without unit = VND
 
 const toFloat = (s: string) => Number(s.replace(',', '.'));
 
-function findPrice(text: string): { value: number; match: RegExpExecArray } | null {
-  let m = MILLION.exec(text);
+const PRICE_REGEXES = [MILLION, THOUSAND, VND_EXPLICIT, VND_GROUPED, VND_BARE];
+const ANCHORED = PRICE_REGEXES.map((r) => new RegExp(`^(?:${r.source})`, r.flags));
+
+/** First price by format priority (millions, thousands, explicit VND, grouped, bare). `anchored` = must start at 0. */
+function findPrice(text: string, anchored = false): { value: number; match: RegExpExecArray } | null {
+  const [mil, th, exp, grp, bare] = anchored ? ANCHORED : PRICE_REGEXES;
+  let m = mil.exec(text);
   if (m) {
     let v = toFloat(m[1]) * 1_000_000;
     if (m[2]) v += Number('0.' + m[2]) * 1_000_000; // 1tr2 = 1.2tr, 1tr25 = 1.25tr
     return { value: Math.round(v), match: m };
   }
-  m = THOUSAND.exec(text);
+  m = th.exec(text);
   if (m) return { value: Math.round(toFloat(m[1]) * 1000), match: m };
-  m = VND_EXPLICIT.exec(text);
+  m = exp.exec(text);
   if (m) return { value: Number(m[1].replace(/[.,]/g, '')), match: m };
-  m = VND_GROUPED.exec(text);
+  m = grp.exec(text);
   if (m) return { value: Number(m[1].replace(/[.,]/g, '')), match: m };
-  m = VND_BARE.exec(text);
+  m = bare.exec(text);
   if (m) return { value: Number(m[1]), match: m };
+  return null;
+}
+
+// ---------- labor (v1.2) ----------
+// "công 200k", "tiền công 200k", "công lắp 150k", "tien cong: 1tr" — the marker must be followed by a price.
+const LABOR_MARKER = re(`${L}(?:(?:tiền|tien)\\s+)?(?:công|cong)(?:\\s+(?:lắp|lap|thợ|tho))?\\s*:?\\s*`);
+
+function findLabor(text: string): { value: number; start: number; end: number } | null {
+  const g = new RegExp(LABOR_MARKER.source, 'giu');
+  let m: RegExpExecArray | null;
+  while ((m = g.exec(text))) {
+    const after = text.slice(m.index + m[0].length);
+    const p = findPrice(after, true);
+    if (p) {
+      return { value: p.value, start: m.index, end: m.index + m[0].length + p.match[0].length };
+    }
+    if (m[0].length === 0) g.lastIndex++;
+  }
   return null;
 }
 
@@ -139,6 +164,14 @@ export function parseQuickAdd(input: string): QuickAddResult {
     }
   }
 
+  // 1b. labor cost ("công 200k") — removed before shop/price so it is never taken as the part price
+  let laborCost = 0;
+  const lm = findLabor(text);
+  if (lm) {
+    laborCost = lm.value;
+    text = text.slice(0, lm.start) + ' ' + text.slice(lm.end);
+  }
+
   // 2. shop: earliest marker takes the rest of the line (price may sit inside the tail: handled below)
   let shop: string | null = null;
   const sm = SHOP_MARKER.exec(text);
@@ -179,5 +212,5 @@ export function parseQuickAdd(input: string): QuickAddResult {
   }
 
   const name = tidy(text).slice(0, 200);
-  return { name, price, quantity, shop, status, category: guessCategory(name) };
+  return { name, price, quantity, shop, status, category: guessCategory(name), laborCost };
 }

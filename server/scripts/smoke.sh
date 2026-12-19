@@ -198,6 +198,80 @@ s=$(req GET "/photos/$COVER" "$TA"); expect "cascaded cover photo gone" 404 "$s"
 s=$(req GET /me/stats "$TA"); check "stats after delete" '.bikes==1 and .notes==0 and .spent==0'
 s=$(req GET /nope "$TA"); expect "unknown route → 404" 404 "$s"
 
+echo "== v1.2 legal rules"
+s=$(req GET /legal/rules); expect "GET /legal/rules without token → 401" 401 "$s"
+s=$(req GET /legal/rules "$TA"); expect "GET /legal/rules" 200 "$s"
+check "rules meta" '.updatedAt=="2026-12-19" and .source=="Nghị định 168/2024/NĐ-CP (sửa đổi bởi NĐ 238/2026/NĐ-CP)" and .disclaimer=="Thông tin tham khảo, không phải tư vấn pháp lý."'
+check "rules keys in order" '[.rules[].key] == ["structure_change","exhaust","horn","lights","light_sound_device","paint_color","plate"]'
+check "rule shape" 'all(.rules[]; has("title") and (.risk=="high" or .risk=="low") and has("article") and has("who") and (.fineMin|type)=="number" and (.fineMax|type)=="number" and has("extra") and (.sourceUrl|startswith("https://thuvienphapluat.vn/")) and (.keywords|type)=="array" and (.categories|type)=="array")'
+check "exhaust + plate values" '(.rules[1] | .fineMin==2000000 and .fineMax==3000000 and .who=="Người điều khiển" and .article=="Đ14 k2 điểm d") and .rules[6].extra=="Trừ 6 điểm GPLX"'
+
+echo "== v1.2 part fields"
+s=$(req POST "/bikes/$BIKE2/notes" "$TA" '{"title":"Gói v1.2"}'); expect "create v1.2 note" 201 "$s"; N3=$(body .id)
+check "empty note v1.2 aggregates" '.laborTotal==0 and .legal=={"highCount":0,"lowCount":0,"maxFine":0} and .stockSummary=={"kept":0,"sold":0,"discarded":0}'
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"Pô độ inox","category":"exhaust","price":4000000,"laborCost":200000,"installNote":"Vừa Exciter 155, chế pát","warrantyUntil":"2027-06-30","stockPart":"kept","stockNote":"Pô zin để ở nhà","status":"installed"}')
+expect "create part with v1.2 fields" 201 "$s"; Q1=$(body .id)
+check "v1.2 fields echoed" '.laborCost==200000 and .installNote=="Vừa Exciter 155, chế pát" and .warrantyUntil=="2027-06-30" and .stockPart=="kept" and .stockNote=="Pô zin để ở nhà" and .photos==[]'
+check "legal auto-suggested (pô → exhaust/high)" '.legalRisk=="high" and .legalRuleKey=="exhaust" and .legalAuto==true'
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"Bao tay","category":"controls","price":300000}'); expect "create bao tay" 201 "$s"; Q2=$(body .id)
+check "bao tay → none, defaults" '.legalRisk=="none" and .legalRuleKey==null and .legalAuto==true and .laborCost==0 and .installNote==null and .warrantyUntil==null and .stockPart==null and .stockNote==null'
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"Tem dán","category":"body","price":100000,"status":"bought","legalRisk":"low"}')
+expect "create part with manual risk" 201 "$s"; Q3=$(body .id); check "manual risk → legalAuto false" '.legalRisk=="low" and .legalRuleKey==null and .legalAuto==false'
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"x","laborCost":-1}'); expect "negative laborCost → 400" 400 "$s"; check "vi message labor" '.error.message=="Tiền công không hợp lệ"'
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"x","warrantyUntil":"2027-02-30"}'); expect "bad date → 400" 400 "$s"; check "vi message date" '.error.message=="Ngày hết bảo hành không hợp lệ"'
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"x","stockPart":"lost"}'); expect "bad stockPart → 400" 400 "$s"
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"x","legalRuleKey":"nope"}'); expect "bad legalRuleKey → 400" 400 "$s"; check "vi message rule" '.error.message=="Quy định không hợp lệ"'
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"x","legalRisk":"medium"}'); expect "bad legalRisk → 400" 400 "$s"
+s=$(req POST "/notes/$N3/parts" "$TA" '{"name":"x","stockNote":"'"$(printf 'a%.0s' $(seq 1 501))"'"}'); expect "stockNote > 500 → 400" 400 "$s"
+
+echo "== v1.2 quick-add"
+s=$(req POST "/notes/$N3/quick-add" "$TA" '{"text":"Đèn bi cầu 1tr2 công 150k đã lắp"}'); expect "quick-add with labor" 201 "$s"; Q4=$(body .id)
+check "labor parsed + legal lights" '.name=="Đèn bi cầu" and .price==1200000 and .laborCost==150000 and .status=="installed" and .legalRisk=="low" and .legalRuleKey=="lights" and .legalAuto==true'
+s=$(req POST "/notes/$N3/quick-add" "$TA" '{"text":"Sơn dàn áo đen 2tr tiền công 500k đã mua"}'); expect "quick-add paint" 201 "$s"
+check "paint_color (đen ≠ đèn)" '.name=="Sơn dàn áo đen" and .price==2000000 and .laborCost==500000 and .legalRuleKey=="paint_color" and .legalRisk=="low"'
+s=$(req POST "/notes/$N3/quick-add" "$TA" '{"text":"Phuộc YSS 3tr"}'); expect "quick-add unknown" 201 "$s"
+check "category-only → unknown" '.legalRisk=="unknown" and .legalRuleKey=="structure_change" and .legalAuto==true and .laborCost==0'
+s=$(req POST "/notes/$N3/quick-add" "$TA" '{"text":"Lon pô Akrapovic 1tr"}'); expect "quick-add 2nd exhaust" 201 "$s"; check "exhaust high" '.legalRuleKey=="exhaust" and .legalRisk=="high"'
+
+echo "== v1.2 patch legal"
+s=$(req PATCH "/parts/$Q2" "$TA" '{"name":"Còi Denso","category":"electrical","stockPart":"kept"}'); expect "rename auto part" 200 "$s"
+check "re-suggested horn" '.legalRuleKey=="horn" and .legalRisk=="high" and .legalAuto==true and .stockPart=="kept" and .photos==[]'
+s=$(req PATCH "/parts/$Q1" "$TA" '{"legalRuleKey":null,"legalRisk":"none"}'); expect "manual override" 200 "$s"; check "override sticks" '.legalRisk=="none" and .legalRuleKey==null and .legalAuto==false'
+s=$(req PATCH "/parts/$Q1" "$TA" '{"name":"Pô SC Project"}'); check "rename keeps manual choice" '.name=="Pô SC Project" and .legalRisk=="none" and .legalAuto==false'
+s=$(req PATCH "/parts/$Q1" "$TA" '{"legalAuto":true}'); check "legalAuto:true re-suggests" '.legalRisk=="high" and .legalRuleKey=="exhaust" and .legalAuto==true'
+s=$(req PATCH "/parts/$Q1" "$TA" '{"warrantyUntil":null,"stockPart":"sold","laborCost":200000}'); expect "patch v1.2 fields" 200 "$s"
+check "warranty cleared, stock sold, other fields kept" '.warrantyUntil==null and .stockPart=="sold" and .installNote=="Vừa Exciter 155, chế pát" and .laborCost==200000'
+s=$(req PATCH "/parts/$Q1" "$TA" '{"warrantyUntil":"2028-01-15"}'); check "warranty set" '.warrantyUntil=="2028-01-15"'
+s=$(req PATCH "/parts/$Q1" "$TA" '{"laborCost":1.5}'); expect "non-integer labor → 400" 400 "$s"
+
+echo "== v1.2 receipt photos"
+s=$(up "$TA" -F "file=@$TMP/img.png" -F kind=receipt); expect "receipt without partId → 400" 400 "$s"
+s=$(up "$TA" -F "file=@$TMP/img.png" -F kind=receipt -F "noteId=$N3"); expect "receipt with only noteId → 400" 400 "$s"
+s=$(up "$TA" -F "file=@$TMP/img.png" -F kind=receipt -F "partId=$Q1"); expect "receipt 1" 201 "$s"; R1=$(body .id)
+check "receipt linked" ".kind==\"receipt\" and .partId==\"$Q1\" and .noteId==\"$N3\""
+s=$(up "$TA" -F "file=@$TMP/img.png" -F kind=receipt -F "partId=$Q1"); expect "receipt 2 (many allowed)" 201 "$s"
+s=$(up "$TA" -F "file=@$TMP/img.png" -F kind=part -F "partId=$Q1"); expect "part photo" 201 "$s"
+s=$(req GET "/photos/$R1" "$TA"); expect "receipt 1 still there" 200 "$s"
+s=$(up "$TB" -F "file=@$TMP/img.png" -F kind=receipt -F "partId=$Q1"); expect "B receipt on A's part → 404" 404 "$s"
+s=$(req PATCH "/parts/$Q1" "$TA" '{}'); check "PATCH returns part photos" '(.photos|length)==3 and ([.photos[].kind]|sort)==["part","receipt","receipt"]'
+
+echo "== v1.2 note aggregates"
+s=$(req GET "/notes/$N3" "$TA"); expect "get v1.2 note" 200 "$s"
+# Q1 4.0M+200k installed | Q2 300k planned | Q3 100k bought | Q4 1.2M+150k installed | Q5 2.0M+500k bought | Q6 3M planned | Q7 1M planned
+check "totals include labor" '.partCount==7 and .total==12450000 and .spent==8150000 and .installedTotal==5550000 and .boughtTotal==2600000 and .plannedTotal==4300000 and .laborTotal==850000'
+check "legal summary" '.legal.highCount==3 and .legal.lowCount==3 and .legal.maxFine==6000000'
+check "stock summary" '.stockSummary=={"kept":1,"sold":1,"discarded":0}'
+check "part photos in detail" "(.parts[] | select(.id==\"$Q1\") | (.photos|length)==3) and all(.parts[]; (.photos|type)==\"array\")"
+check "Note.photos excludes receipts" '(.photos|length)==1 and .photos[0].kind=="part"'
+s=$(req GET "/bikes/$BIKE2/notes" "$TA"); check "summary has v1.2 aggregates" "(.[] | select(.id==\"$N3\") | .laborTotal==850000 and .legal.maxFine==6000000 and .stockSummary.sold==1)"
+s=$(req GET /me/stats "$TA"); check "stats spent includes labor" '.spent==8150000'
+s=$(req POST "/notes/$N3/duplicate" "$TA"); expect "duplicate v1.2 note" 201 "$s"; N4=$(body .id)
+check "copy keeps labor/legal, resets stock" '.total==12450000 and .spent==0 and .laborTotal==850000 and .legal.highCount==3 and .stockSummary=={"kept":0,"sold":0,"discarded":0} and all(.parts[]; .warrantyUntil==null and .stockPart==null and (.photos|length)==0)'
+s=$(req DELETE "/notes/$N4" "$TA"); expect "delete copy" 204 "$s"
+s=$(req DELETE "/photos/$R1" "$TA"); expect "delete receipt" 204 "$s"
+s=$(req DELETE "/notes/$N3" "$TA"); expect "delete v1.2 note (cascade)" 204 "$s"
+s=$(req GET /me/stats "$TA"); check "stats back to zero" '.spent==0'
+
 echo
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

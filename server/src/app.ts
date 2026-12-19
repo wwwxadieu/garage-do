@@ -15,6 +15,7 @@ import { bikeRoutes } from './routes/bikes.js';
 import { noteRoutes } from './routes/notes.js';
 import { partRoutes } from './routes/parts.js';
 import { photoRoutes, MAX_PHOTO_BYTES } from './routes/photos.js';
+import { legalRoutes } from './routes/legal.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -126,6 +127,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     await priv.register(noteRoutes, { sql });
     await priv.register(partRoutes, { sql });
     await priv.register(photoRoutes, { sql });
+    await priv.register(legalRoutes);
   });
 
   return app;
