@@ -14,6 +14,9 @@ export interface Stats {
   bikes: number;
   notes: number;
   spent: number;
+  /** v1.7: Σ giá bán lại of sold parts; netSpent = spent − recovered. */
+  recovered?: number;
+  netSpent?: number;
 }
 
 export interface CatalogStatus {
@@ -83,7 +86,8 @@ export interface Bike {
 }
 
 export type NoteStatus = 'planning' | 'in_progress' | 'done';
-export type PartStatus = 'planned' | 'bought' | 'installed';
+/** v1.7 order: planned → ordered (Hàng đang về) → bought → installed → sold (Đã bán). */
+export type PartStatus = 'planned' | 'ordered' | 'bought' | 'installed' | 'sold';
 export type PhotoKind = 'before' | 'after' | 'part' | 'bike' | 'receipt';
 export type StockPart = 'kept' | 'sold' | 'discarded';
 export type LegalRisk = 'none' | 'low' | 'high' | 'unknown';
@@ -98,8 +102,13 @@ export interface NoteSummary {
   installedCount: number;
   boughtCount: number;
   plannedCount: number;
+  /** v1.7 (optional so an older server still type-checks at runtime) */
+  orderedCount?: number;
+  soldCount?: number;
   total: number;
   spent: number;
+  recovered?: number;
+  netSpent?: number;
   updatedAt: string;
 }
 
@@ -126,6 +135,11 @@ export interface Part {
   legalRisk?: LegalRisk;
   legalRuleKey?: string | null;
   legalAuto?: boolean;
+  // v1.7
+  expectedAt?: string | null;
+  soldPrice?: number | null;
+  soldAt?: string | null;
+  stockName?: string | null;
   /** Kinds part + receipt (Note detail only). */
   photos?: Photo[];
 }
@@ -149,6 +163,8 @@ export interface Note extends NoteSummary {
   installedTotal: number;
   boughtTotal: number;
   plannedTotal: number;
+  orderedTotal?: number;
+  soldTotal?: number;
   laborTotal?: number;
   legal?: { highCount: number; lowCount: number; maxFine: number };
   stockSummary?: { kept: number; sold: number; discarded: number };
@@ -194,6 +210,10 @@ export interface PartInput {
   legalRisk?: LegalRisk;
   /** PATCH only: true = drop a manual choice and let the server re-suggest. */
   legalAuto?: boolean;
+  expectedAt?: string | null;
+  soldPrice?: number | null;
+  soldAt?: string | null;
+  stockName?: string | null;
 }
 
 export interface BikeInput {

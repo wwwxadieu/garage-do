@@ -56,12 +56,26 @@ export const categoryLabel = (k: string | null | undefined) =>
 
 export const PART_STATUS_LABEL: Record<PartStatus, string> = {
   planned: 'Dự định',
+  ordered: 'Hàng đang về',
   bought: 'Đã mua',
   installed: 'Đã lắp',
+  sold: 'Đã bán',
 };
 
-export const nextStatus = (s: PartStatus): PartStatus =>
-  s === 'planned' ? 'bought' : s === 'bought' ? 'installed' : 'planned';
+/** Picker / filter order. */
+export const PART_STATUSES: PartStatus[] = ['planned', 'ordered', 'bought', 'installed', 'sold'];
+
+/** Unknown status from a newer server → shown as planned. */
+export const statusOf = (s: string | null | undefined): PartStatus =>
+  s && Object.prototype.hasOwnProperty.call(PART_STATUS_LABEL, s) ? (s as PartStatus) : 'planned';
+
+/**
+ * Tap-to-cycle on the status chip: planned → ordered → bought → installed → planned.
+ * "Đã bán" is never reached by tapping (it needs a price/date) — set it in the editor; a sold part returns null
+ * (the caller opens the editor instead).
+ */
+export const nextStatus = (s: PartStatus): PartStatus | null =>
+  s === 'planned' ? 'ordered' : s === 'ordered' ? 'bought' : s === 'bought' ? 'installed' : s === 'installed' ? 'planned' : null;
 
 export const NOTE_STATUS_LABEL: Record<NoteStatus, string> = {
   planning: 'Lên kế hoạch',
@@ -69,11 +83,15 @@ export const NOTE_STATUS_LABEL: Record<NoteStatus, string> = {
   done: 'Hoàn thành',
 };
 
-export function progressText(n: { installedCount: number; boughtCount: number; plannedCount: number }): string {
+export function progressText(n: {
+  installedCount: number; boughtCount: number; plannedCount: number; orderedCount?: number; soldCount?: number;
+}): string {
   const parts: string[] = [];
   if (n.installedCount) parts.push(`${n.installedCount} đã lắp`);
   if (n.boughtCount) parts.push(`${n.boughtCount} đã mua`);
+  if (n.orderedCount) parts.push(`${n.orderedCount} đang về`);
   if (n.plannedCount) parts.push(`${n.plannedCount} dự định`);
+  if (n.soldCount) parts.push(`${n.soldCount} đã bán`);
   return parts.length ? parts.join(' · ') : 'Chưa có món nào';
 }
 

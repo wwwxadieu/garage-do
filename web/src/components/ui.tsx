@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { usePhotoUrl } from '../lib/photos';
-import { money, NOTE_STATUS_LABEL, PART_STATUS_LABEL, progressText, relative } from '../lib/format';
+import { money, NOTE_STATUS_LABEL, PART_STATUS_LABEL, progressText, relative, statusOf } from '../lib/format';
 import type { NoteSummary, PartStatus } from '../lib/types';
 import { IconAlert, IconClose } from './Icons';
 
@@ -48,19 +48,23 @@ export function EmptyBox({ children }: { children: ReactNode }) {
   return <div className="empty-box">{children}</div>;
 }
 
-export function StatusChip({ status, onClick, busy }: { status: PartStatus; onClick?: () => void; busy?: boolean }) {
+export function StatusChip({
+  status: raw, onClick, busy, warn, hint,
+}: { status: PartStatus; onClick?: () => void; busy?: boolean; warn?: boolean; hint?: string }) {
+  const status = statusOf(raw);
   const label = PART_STATUS_LABEL[status];
-  if (!onClick) return <span className={`chip-status s-${status}`}>{label}</span>;
+  const cls = `chip-status s-${status}${warn ? ' warn' : ''}`;
+  if (!onClick) return <span className={cls}>{label}</span>;
   return (
     <button
       type="button"
-      className={`chip-status s-${status} is-button`}
+      className={`${cls} is-button`}
       onClick={(e) => {
         e.stopPropagation();
         onClick();
       }}
-      aria-label={`Trạng thái: ${label}. Bấm để đổi`}
-      title="Bấm để đổi trạng thái"
+      aria-label={`Trạng thái: ${label}. ${hint ?? 'Bấm để đổi'}`}
+      title={hint ?? 'Bấm để đổi trạng thái'}
       disabled={busy}
     >
       {label}
@@ -68,12 +72,15 @@ export function StatusChip({ status, onClick, busy }: { status: PartStatus; onCl
   );
 }
 
-export function ProgressBar({ installed, bought, total, thick }: { installed: number; bought: number; total: number; thick?: boolean }) {
+export function ProgressBar({
+  installed, bought, ordered = 0, total, thick,
+}: { installed: number; bought: number; ordered?: number; total: number; thick?: boolean }) {
   const pct = (n: number) => (total > 0 ? `${(n / total) * 100}%` : '0%');
   return (
     <div className={`progress${thick ? ' thick' : ''}`} aria-hidden="true">
       <div className="seg-installed" style={{ width: pct(installed) }} />
       <div className="seg-bought" style={{ width: pct(bought) }} />
+      <div className="seg-ordered" style={{ width: pct(ordered) }} />
     </div>
   );
 }
@@ -83,6 +90,7 @@ export function Legend() {
     <div className="legend" aria-hidden="true">
       <span><i className="sw-installed" />Đã lắp</span>
       <span><i className="sw-bought" />Đã mua</span>
+      <span><i className="sw-ordered" />Đang về</span>
       <span><i className="sw-planned" />Dự định</span>
     </div>
   );
@@ -112,7 +120,8 @@ export function NoteCard({
         <span className={`chip-note n-${note.status}`}>{NOTE_STATUS_LABEL[note.status]}</span>
       </div>
       {note.snippet && <p className="note-card-snippet">{note.snippet}</p>}
-      <ProgressBar installed={note.installedCount} bought={note.boughtCount} total={note.partCount} />
+      {/* Sold parts are no longer on the bike: the bar shows progress of what is (or will be) on it. */}
+      <ProgressBar installed={note.installedCount} bought={note.boughtCount} ordered={note.orderedCount ?? 0} total={note.partCount - (note.soldCount ?? 0)} />
       <div className="note-card-foot">
         <span>{progressText(note)}</span>
         <span className="mono strong">{money(note.total)}</span>

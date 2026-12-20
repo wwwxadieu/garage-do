@@ -25,8 +25,9 @@ const NotePatch = z.object({
 export async function noteSummaries(sql: Sql, ownerId: string, where: ReturnType<Sql>): Promise<NoteSummaryRow[]> {
   return sql<NoteSummaryRow[]>`
     SELECT n.id, n.bike_id, n.title, n.body, n.status, n.status_auto, n.updated_at,
-           a.part_count, a.installed_count, a.bought_count, a.planned_count,
-           a.total, a.spent, a.installed_total, a.bought_total, a.planned_total,
+           a.part_count, a.installed_count, a.bought_count, a.planned_count, a.ordered_count, a.sold_count,
+           a.total, a.spent, a.installed_total, a.bought_total, a.planned_total, a.ordered_total, a.sold_total,
+           a.recovered,
            a.labor_total, a.high_count, a.low_count, a.high_rule_keys,
            a.stock_kept, a.stock_sold, a.stock_discarded
     FROM notes n
@@ -35,15 +36,22 @@ export async function noteSummaries(sql: Sql, ownerId: string, where: ReturnType
              count(*) FILTER (WHERE p.status = 'installed') AS installed_count,
              count(*) FILTER (WHERE p.status = 'bought') AS bought_count,
              count(*) FILTER (WHERE p.status = 'planned') AS planned_count,
+             count(*) FILTER (WHERE p.status = 'ordered') AS ordered_count,
+             count(*) FILTER (WHERE p.status = 'sold') AS sold_count,
              coalesce(sum(p.price * p.quantity + p.labor_cost), 0)::int8 AS total,
-             coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status IN ('bought', 'installed')), 0)::int8 AS spent,
+             -- v1.7: money spent = everything already paid for (ordered, bought, installed, sold); planned = dự kiến.
+             coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status <> 'planned'), 0)::int8 AS spent,
+             coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status = 'ordered'), 0)::int8 AS ordered_total,
+             coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status = 'sold'), 0)::int8 AS sold_total,
+             coalesce(sum(p.sold_price) FILTER (WHERE p.status = 'sold'), 0)::int8 AS recovered,
              coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status = 'installed'), 0)::int8 AS installed_total,
              coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status = 'bought'), 0)::int8 AS bought_total,
              coalesce(sum(p.price * p.quantity + p.labor_cost) FILTER (WHERE p.status = 'planned'), 0)::int8 AS planned_total,
              coalesce(sum(p.labor_cost), 0)::int8 AS labor_total,
-             count(*) FILTER (WHERE p.legal_risk = 'high') AS high_count,
-             count(*) FILTER (WHERE p.legal_risk = 'low') AS low_count,
-             array_agg(DISTINCT p.legal_rule_key) FILTER (WHERE p.legal_risk = 'high' AND p.legal_rule_key IS NOT NULL) AS high_rule_keys,
+             -- v1.7: a sold part is no longer on the bike → no legal risk from it.
+             count(*) FILTER (WHERE p.legal_risk = 'high' AND p.status <> 'sold') AS high_count,
+             count(*) FILTER (WHERE p.legal_risk = 'low' AND p.status <> 'sold') AS low_count,
+             array_agg(DISTINCT p.legal_rule_key) FILTER (WHERE p.legal_risk = 'high' AND p.legal_rule_key IS NOT NULL AND p.status <> 'sold') AS high_rule_keys,
              count(*) FILTER (WHERE p.stock_part = 'kept') AS stock_kept,
              count(*) FILTER (WHERE p.stock_part = 'sold') AS stock_sold,
              count(*) FILTER (WHERE p.stock_part = 'discarded') AS stock_discarded
@@ -81,6 +89,8 @@ export async function loadNote(sql: Sql, ownerId: string, id: string) {
     installedTotal: Number(row.installed_total),
     boughtTotal: Number(row.bought_total),
     plannedTotal: Number(row.planned_total),
+    orderedTotal: Number(row.ordered_total ?? 0),
+    soldTotal: Number(row.sold_total ?? 0),
   };
 }
 

@@ -76,6 +76,10 @@ export interface PartRow {
   legal_risk: string;
   legal_rule_key: string | null;
   legal_auto: boolean;
+  expected_at?: string | Date | null;
+  sold_price?: number | null;
+  sold_at?: string | Date | null;
+  stock_name?: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -107,6 +111,11 @@ export const toPart = (r: PartRow, photos?: PhotoRow[]) => ({
   legalRisk: r.legal_risk ?? 'none',
   legalRuleKey: r.legal_rule_key ?? null,
   legalAuto: Boolean(r.legal_auto),
+  // v1.7
+  expectedAt: ymd(r.expected_at),
+  soldPrice: r.sold_price == null ? null : Number(r.sold_price),
+  soldAt: ymd(r.sold_at),
+  stockName: r.stock_name ?? null,
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),
   ...(photos ? { photos: photos.map(toPhoto) } : {}),
@@ -143,11 +152,16 @@ export interface NoteSummaryRow {
   installed_count: number;
   bought_count: number;
   planned_count: number;
+  ordered_count?: number;
+  sold_count?: number;
   total: number;
   spent: number;
   installed_total: number;
   bought_total: number;
   planned_total: number;
+  ordered_total?: number;
+  sold_total?: number;
+  recovered?: number;
   labor_total: number;
   high_count: number;
   low_count: number;
@@ -158,11 +172,21 @@ export interface NoteSummaryRow {
   updated_at: Date;
 }
 
-export function computeStatus(r: Pick<NoteSummaryRow, 'status' | 'status_auto' | 'part_count' | 'installed_count' | 'planned_count'>): string {
+/**
+ * Auto note status. v1.7: sold parts are no longer on the bike and are ignored; ordered counts as progress.
+ * No parts → planning; all (non-sold) parts planned → planning; all installed (or every part sold) → done;
+ * otherwise in_progress.
+ */
+export function computeStatus(
+  r: Pick<NoteSummaryRow, 'status' | 'status_auto' | 'part_count' | 'installed_count' | 'planned_count'> & { sold_count?: number },
+): string {
   if (!r.status_auto) return r.status;
   const n = Number(r.part_count);
-  if (n === 0 || Number(r.planned_count) === n) return 'planning';
-  if (Number(r.installed_count) === n) return 'done';
+  if (n === 0) return 'planning';
+  const active = n - Number(r.sold_count ?? 0);
+  if (active === 0) return 'done';
+  if (Number(r.planned_count) === active) return 'planning';
+  if (Number(r.installed_count) === active) return 'done';
   return 'in_progress';
 }
 
@@ -176,8 +200,12 @@ export const toNoteSummary = (r: NoteSummaryRow) => ({
   installedCount: Number(r.installed_count),
   boughtCount: Number(r.bought_count),
   plannedCount: Number(r.planned_count),
+  orderedCount: Number(r.ordered_count ?? 0),
+  soldCount: Number(r.sold_count ?? 0),
   total: Number(r.total),
   spent: Number(r.spent),
+  recovered: Number(r.recovered ?? 0),
+  netSpent: Number(r.spent) - Number(r.recovered ?? 0),
   laborTotal: Number(r.labor_total ?? 0),
   legal: {
     highCount: Number(r.high_count ?? 0),

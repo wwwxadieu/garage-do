@@ -34,6 +34,10 @@ const FIELD_VI: Record<string, string> = {
   legalRisk: 'Mức rủi ro pháp lý',
   legalRuleKey: 'Quy định',
   legalAuto: 'Gợi ý pháp lý',
+  expectedAt: 'Ngày dự kiến về',
+  soldPrice: 'Giá bán lại',
+  soldAt: 'Ngày bán',
+  stockName: 'Tên đồ zin',
 };
 
 export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S> {

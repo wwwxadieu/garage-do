@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
 import { FEATURES } from '../lib/features';
 import { useGarage } from '../lib/garage';
 import { laborOf, RISK_LABEL, STOCK_LABEL, useLegalRules } from '../lib/legal';
-import { categoryLabel, clock, money, moneyShort, nextStatus, NOTE_STATUS_LABEL, PART_STATUS_LABEL } from '../lib/format';
+import { categoryLabel, clock, money, moneyShort, nextStatus, NOTE_STATUS_LABEL, PART_STATUS_LABEL, statusOf } from '../lib/format';
+import { isOverdue, stockLine } from '../lib/parts';
 import { downscaleImage, forgetPhoto } from '../lib/photos';
 import type { Note, Part, PartStatus, Photo } from '../lib/types';
 import {
@@ -23,7 +24,11 @@ type SaveState =
   | { kind: 'failed'; message: string };
 
 type Filter = 'all' | PartStatus;
-const FILTERS: [Filter, string][] = [['all', 'Tất cả'], ['installed', 'Đã lắp'], ['bought', 'Đã mua'], ['planned', 'Dự định']];
+/** v1.7: Hàng đang về and Đã bán get their own chips (with counts); chips of empty statuses are hidden. */
+const FILTERS: [Filter, string][] = [
+  ['all', 'Tất cả'], ['ordered', 'Hàng đang về'], ['installed', 'Đã lắp'], ['bought', 'Đã mua'], ['planned', 'Dự định'], ['sold', 'Đã bán'],
+];
+const lineCost = (p: Part) => p.price * p.quantity + (p.laborCost ?? 0);
 const UNDO_MS = 4500;
 
 function safeHref(link: string | null): string | null {
@@ -39,12 +44,18 @@ function exportCsv(note: Note, parts: Part[]) {
     return /[",\r\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const rows = [
-    ['Hạng mục', 'Món đồ', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Tiền công', 'Shop', 'Link', 'Trạng thái', 'Hết bảo hành', 'Đồ zin', 'Rủi ro pháp lý', 'Ghi chú'],
+    ['Hạng mục', 'Món đồ', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Tiền công', 'Shop', 'Link', 'Trạng thái',
+      'Ngày dự kiến về', 'Giá bán lại', 'Ngày bán', 'Hết bảo hành', 'Đồ zin', 'Tình trạng đồ zin', 'Rủi ro pháp lý', 'Ghi chú'],
     ...parts.map((p) => [
-      categoryLabel(p.category), p.name, p.quantity, p.price, p.price * p.quantity, laborOf(p), p.shop, p.link, PART_STATUS_LABEL[p.status],
+      categoryLabel(p.category), p.name, p.quantity, p.price, p.price * p.quantity, laborOf(p), p.shop, p.link, PART_STATUS_LABEL[statusOf(p.status)],
+      p.status === 'ordered' ? p.expectedAt ?? null : null,
+      p.status === 'sold' ? p.soldPrice ?? null : null,
+      p.status === 'sold' ? p.soldAt ?? null : null,
       p.warrantyUntil ?? null,
+      // v1.7: "Pô zin · thay bằng Pô Akrapovic" — the stock part's own name, not the new part's
+      p.stockPart ? stockLine(p) : null,
       p.stockPart ? STOCK_LABEL[p.stockPart] + (p.stockNote ? ` (${p.stockNote})` : '') : null,
-      p.legalRisk ? RISK_LABEL[p.legalRisk] : null,
+      p.status === 'sold' ? null : p.legalRisk ? RISK_LABEL[p.legalRisk] : null,
       p.note,
     ]),
   ];
@@ -78,7 +89,12 @@ export function NoteDetail({
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [save, setSave] = useState<SaveState>({ kind: 'idle' });
-  const [filter, setFilter] = useState<Filter>('all');
+  const [params] = useSearchParams();
+  // "?loc=ordered|sold" (from the Notes list chips) opens the note already filtered.
+  const [filter, setFilter] = useState<Filter>(() => {
+    const l = params.get('loc');
+    return FILTERS.some(([k]) => k === l) ? (l as Filter) : 'all';
+  });
   const [view, setView] = useState<'before' | 'after'>('before');
   const [pendingDeletes, setPendingDeletes] = useState<Set<string>>(new Set());
   const [editor, setEditor] = useState<{ open: boolean; part: Part | null }>({ open: false, part: null });
@@ -205,7 +221,9 @@ export function NoteDetail({
   }, [refresh, bumpNotes]);
 
   const cycle = async (p: Part) => {
-    const next = nextStatus(p.status);
+    const next = nextStatus(statusOf(p.status));
+    // "Đã bán" needs a price/date: the chip opens the editor instead of cycling.
+    if (!next) return setEditor({ open: true, part: p });
     setNote((n) => (n ? { ...n, parts: n.parts.map((x) => (x.id === p.id ? { ...x, status: next } : x)) } : n));
     try {
       await api.setPartStatus(p.id, next);
@@ -336,10 +354,16 @@ export function NoteDetail({
   };
 
   const allParts = useMemo(() => (note?.parts ?? []).filter((p) => !pendingDeletes.has(p.id)), [note, pendingDeletes]);
-  const parts = filter === 'all' ? allParts : allParts.filter((p) => p.status === filter);
+  const parts = filter === 'all' ? allParts : allParts.filter((p) => statusOf(p.status) === filter);
+  const counts = useMemo(() => {
+    const c: Record<PartStatus, number> = { planned: 0, ordered: 0, bought: 0, installed: 0, sold: 0 };
+    for (const p of allParts) c[statusOf(p.status)]++;
+    return c;
+  }, [allParts]);
+  const overdueCount = allParts.filter((p) => isOverdue(p)).length;
   const legalSummary = useMemo(() => {
     if (note?.legal) return note.legal;
-    const ps = note?.parts ?? [];
+    const ps = (note?.parts ?? []).filter((p) => p.status !== 'sold');
     return { highCount: ps.filter((p) => p.legalRisk === 'high').length, lowCount: ps.filter((p) => p.legalRisk === 'low').length, maxFine: 0 };
   }, [note]);
   const hasLegal = legalSummary.highCount + legalSummary.lowCount > 0;
@@ -407,6 +431,14 @@ export function NoteDetail({
     </section>
   );
 
+  // v1.7 totals (fallbacks keep an older server working): Đã chi includes ordered/sold; thu lại = giá bán lại.
+  const orderedCount = note.orderedCount ?? counts.ordered;
+  const soldCount = note.soldCount ?? counts.sold;
+  const orderedTotal = note.orderedTotal ?? note.parts.filter((p) => p.status === 'ordered').reduce((a, p) => a + lineCost(p), 0);
+  const soldTotal = note.soldTotal ?? note.parts.filter((p) => p.status === 'sold').reduce((a, p) => a + lineCost(p), 0);
+  const recovered = note.recovered ?? note.parts.filter((p) => p.status === 'sold').reduce((a, p) => a + (p.soldPrice ?? 0), 0);
+  const netSpent = note.netSpent ?? note.spent - recovered;
+  const amt = (v: number) => (isDesktop ? money(v) : moneyShort(v));
   const cost = (
     <section className={`card cost${isDesktop ? ' cost-desktop' : ''}`} aria-label="Tổng chi phí">
       <div className="cost-top">
@@ -420,23 +452,50 @@ export function NoteDetail({
           <div className="mono cost-spent">{money(note.spent)}</div>
         </div>
       </div>
-      <ProgressBar installed={note.installedTotal} bought={note.boughtTotal} total={note.total} thick />
-      <div className="grid-3 cost-breakdown">
-        <div><div className="c-installed strong">{note.installedCount} đã lắp</div><div className="muted mono xsmall-plus">{isDesktop ? money(note.installedTotal) : moneyShort(note.installedTotal)}</div></div>
-        <div><div className="c-bought strong">{note.boughtCount} đã mua</div><div className="muted mono xsmall-plus">{isDesktop ? money(note.boughtTotal) : moneyShort(note.boughtTotal)}</div></div>
-        <div><div className="strong">{note.plannedCount} dự định</div><div className="muted mono xsmall-plus">{isDesktop ? money(note.plannedTotal) : moneyShort(note.plannedTotal)}</div></div>
+      <ProgressBar installed={note.installedTotal} bought={note.boughtTotal} ordered={orderedTotal} total={note.total - soldTotal} thick />
+      <div className={`grid-3 cost-breakdown${orderedCount || soldCount ? ' five' : ''}`}>
+        <div><div className="c-installed strong">{note.installedCount} đã lắp</div><div className="muted mono xsmall-plus">{amt(note.installedTotal)}</div></div>
+        <div><div className="c-bought strong">{note.boughtCount} đã mua</div><div className="muted mono xsmall-plus">{amt(note.boughtTotal)}</div></div>
+        {orderedCount > 0 && (
+          <div><div className="c-ordered strong">{orderedCount} đang về</div><div className="muted mono xsmall-plus">{amt(orderedTotal)}</div></div>
+        )}
+        <div><div className="strong">{note.plannedCount} dự định</div><div className="muted mono xsmall-plus">{amt(note.plannedTotal)}</div></div>
+        {soldCount > 0 && (
+          <div><div className="c-sold strong">{soldCount} đã bán</div><div className="muted mono xsmall-plus">{amt(soldTotal)}</div></div>
+        )}
       </div>
+      {(soldCount > 0 || recovered > 0) && (
+        <div className="cost-net" aria-label="Chi phí sau khi bán lại">
+          <div><div className="muted">Đã chi</div><div className="mono">{amt(note.spent)}</div></div>
+          <div><div className="muted">Thu lại</div><div className="mono c-sold">−{amt(recovered)}</div></div>
+          <div><div className="muted">Thực chi</div><div className="mono net">{amt(netSpent)}</div></div>
+        </div>
+      )}
     </section>
   );
 
+  const visibleFilters = FILTERS.filter(([k]) => k === 'all' || k === filter || counts[k] > 0);
   const filters = (
-    <div className="chips" role="group" aria-label="Lọc theo trạng thái">
-      {FILTERS.map(([k, l]) => (
+    <div className="chips filter-chips" role="group" aria-label="Lọc theo trạng thái">
+      {visibleFilters.map(([k, l]) => (
         <button key={k} type="button" className={`chip${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>
+          {k !== 'all' && <i className={`dot d-${k}`} aria-hidden="true" />}
           {l}
+          <span className="chip-count">{k === 'all' ? allParts.length : counts[k]}</span>
         </button>
       ))}
     </div>
+  );
+
+  /** One line under the chips for the current filter, e.g. "2 món · giá mua 9.000.000đ · thu lại 5.000.000đ". */
+  const filterSummary = filter !== 'all' && parts.length > 0 && (
+    <p className="muted small filter-sum">
+      {parts.length} món · {filter === 'sold' ? 'giá mua' : 'tổng'} <span className="mono">{money(parts.reduce((a, p) => a + lineCost(p), 0))}</span>
+      {filter === 'sold' && (
+        <> · thu lại <span className="mono c-sold">{money(parts.reduce((a, p) => a + (p.soldPrice ?? 0), 0))}</span></>
+      )}
+      {filter === 'ordered' && overdueCount > 0 && <> · <span className="c-warn">{overdueCount} món trễ hẹn</span></>}
+    </p>
   );
 
   const quickAdd = (
@@ -551,6 +610,7 @@ export function NoteDetail({
             <h2 className="h2">MÓN ĐỒ ({parts.length})</h2>
             {filters}
           </div>
+          {filterSummary}
           {emptyParts}
           {parts.length > 0 && (
             <div className="table-wrap">
@@ -569,7 +629,7 @@ export function NoteDetail({
                   {parts.map((p) => {
                     const href = safeHref(p.link);
                     return (
-                      <tr key={p.id}>
+                      <tr key={p.id} className={p.status === 'sold' ? 'is-sold' : undefined}>
                         <td className="muted col-cat">{categoryLabel(p.category)}</td>
                         <th scope="row">
                           <span className="cat-inline part-cat">{categoryLabel(p.category).toUpperCase()}</span>
@@ -590,7 +650,7 @@ export function NoteDetail({
                           )}
                         </td>
                         <td className="num mono">{priceCell(p)}</td>
-                        <td><StatusChip status={p.status} onClick={() => cycle(p)} /></td>
+                        <td><StatusChip status={p.status} onClick={() => cycle(p)} warn={isOverdue(p)} hint={p.status === 'sold' ? 'Bấm để sửa' : undefined} /></td>
                         <td className="actions">
                           <button type="button" className="icon-btn ghost" aria-label={`Sửa ${p.name}`} onClick={() => setEditor({ open: true, part: p })}>
                             <IconEdit size={18} />
@@ -655,12 +715,13 @@ export function NoteDetail({
           <button type="button" className="btn-link strong" onClick={() => setEditor({ open: true, part: null })}>+ Thêm món</button>
         </div>
         {filters}
+        {filterSummary}
         {emptyParts}
         {parts.map((p) => {
           const href = safeHref(p.link);
           const ph = partPhoto(p.id);
           return (
-            <div key={p.id} className="part-card">
+            <div key={p.id} className={`part-card${p.status === 'sold' ? ' is-sold' : ''}`}>
               {ph && <AuthImage id={ph.id} alt="" className="part-thumb" />}
               <div className="part-info">
                 <button type="button" className="part-main" onClick={() => setEditor({ open: true, part: p })} aria-label={`${p.name} — sửa món`}>
@@ -685,7 +746,7 @@ export function NoteDetail({
               </div>
               <div className="part-side">
                 <div className="mono price">{priceCell(p)}</div>
-                <StatusChip status={p.status} onClick={() => cycle(p)} />
+                <StatusChip status={p.status} onClick={() => cycle(p)} warn={isOverdue(p)} hint={p.status === 'sold' ? 'Bấm để sửa' : undefined} />
               </div>
             </div>
           );

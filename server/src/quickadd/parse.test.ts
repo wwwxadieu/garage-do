@@ -242,3 +242,36 @@ test('labor: no price after the marker → not labor, default 0', () => {
 test('labor-only line has no name → route rejects it', () => {
   assert.equal(parseQuickAdd('công 200k').name, '');
 });
+
+// ---------- v1.7 statuses ----------
+test('v1.7 status: "đang về" / "đã đặt" / "chờ hàng" → ordered', () => {
+  assert.equal(parseQuickAdd('Phuộc YSS 3tr đang về').status, 'ordered');
+  assert.equal(parseQuickAdd('Phuộc YSS 3tr hàng đang về shop ABC').name, 'Phuộc YSS');
+  assert.equal(parseQuickAdd('Phuộc YSS 3tr hàng đang về shop ABC').shop, 'ABC');
+  assert.equal(parseQuickAdd('Pô SC 4tr đã đặt').status, 'ordered');
+  assert.equal(parseQuickAdd('Po SC 4tr da dat hang').status, 'ordered');
+  assert.equal(parseQuickAdd('Po SC 4tr dang ve').status, 'ordered');
+  assert.equal(parseQuickAdd('Đèn bi cầu 1tr2 chờ hàng').status, 'ordered');
+  assert.equal(parseQuickAdd('Đèn bi cầu 1tr2 chờ hàng').name, 'Đèn bi cầu');
+});
+
+test('v1.7 status: "đã bán" / "bán rồi" → sold, wins over installed', () => {
+  const r = parseQuickAdd('Pô Akrapovic 8tr đã bán');
+  assert.equal(r.status, 'sold');
+  assert.equal(r.name, 'Pô Akrapovic');
+  assert.equal(r.price, 8_000_000);
+  assert.equal(parseQuickAdd('Po Akra 8tr da ban').status, 'sold');
+  assert.equal(parseQuickAdd('Pô Akra 8tr đã lắp, bán rồi').status, 'sold');
+});
+
+test('v1.7 status: old keywords unchanged (backward compatible)', () => {
+  assert.equal(parseQuickAdd('Phuộc YSS 3tr đã mua').status, 'bought');
+  assert.equal(parseQuickAdd('Phuộc YSS 3tr mua rồi').status, 'bought');
+  assert.equal(parseQuickAdd('Phuộc YSS 3tr đã lắp').status, 'installed');
+  assert.equal(parseQuickAdd('Phuộc YSS 3tr chưa mua').status, 'planned');
+  // "đã mua" + "đang về" → the further one along the flow (bought) wins
+  assert.equal(parseQuickAdd('Phuộc YSS 3tr đang về đã mua').status, 'bought');
+  // "ban" inside words / "về" alone are not statuses
+  assert.equal(parseQuickAdd('Bàn đạp Rizoma 900k').status, 'planned');
+  assert.equal(parseQuickAdd('Tem về đích 50k').status, 'planned');
+});

@@ -26,13 +26,18 @@ export const meRoutes: FastifyPluginAsync<{ sql: Sql }> = async (app, { sql }) =
   });
 
   app.get('/me/stats', async (req) => {
-    const [r] = await sql<{ bikes: number; notes: number; spent: number }[]>`
+    // v1.7: spent = ordered|bought|installed|sold (everything but planned); recovered = Σ sold_price of sold parts.
+    const [r] = await sql<{ bikes: number; notes: number; spent: number; recovered: number }[]>`
       SELECT
         (SELECT count(*) FROM bikes WHERE owner_id = ${req.userId}) AS bikes,
         (SELECT count(*) FROM notes WHERE owner_id = ${req.userId}) AS notes,
         (SELECT coalesce(sum(price * quantity + labor_cost), 0)::int8 FROM parts
-          WHERE owner_id = ${req.userId} AND status IN ('bought', 'installed')) AS spent`;
-    return { bikes: Number(r.bikes), notes: Number(r.notes), spent: Number(r.spent) };
+          WHERE owner_id = ${req.userId} AND status <> 'planned') AS spent,
+        (SELECT coalesce(sum(sold_price), 0)::int8 FROM parts
+          WHERE owner_id = ${req.userId} AND status = 'sold') AS recovered`;
+    const spent = Number(r.spent);
+    const recovered = Number(r.recovered);
+    return { bikes: Number(r.bikes), notes: Number(r.notes), spent, recovered, netSpent: spent - recovered };
   });
 
   app.get('/me/shops', async (req) => {

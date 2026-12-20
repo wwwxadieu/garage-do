@@ -20,7 +20,8 @@ export const CATEGORIES = [
   'other',
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
-export const PART_STATUSES = ['planned', 'bought', 'installed'] as const;
+/** v1.7 order: planned → ordered (Hàng đang về) → bought → installed → sold (Đã bán). */
+export const PART_STATUSES = ['planned', 'ordered', 'bought', 'installed', 'sold'] as const;
 export type PartStatus = (typeof PART_STATUSES)[number];
 
 export interface QuickAddResult {
@@ -44,8 +45,15 @@ const re = (src: string) => new RegExp(src, 'iu');
 const STATUS_PATTERNS: [RegExp, PartStatus][] = [
   [re(`${L}(?:đã|da)\\s+(?:lắp|lap|gắn|gan|độ|do|thay)(?:\\s+(?:rồi|roi|xong))?${R}`), 'installed'],
   [re(`${L}(?:lắp|lap|gắn|gan)\\s+(?:rồi|roi|xong)${R}`), 'installed'],
-  [re(`${L}(?:đã|da)\\s+(?:mua|đặt|dat|order|có|co)(?:\\s+(?:rồi|roi))?${R}`), 'bought'],
-  [re(`${L}(?:mua|đặt|dat)\\s+(?:rồi|roi)${R}`), 'bought'],
+  // v1.7: sold / ordered ("đang về") come before "đã mua" (an ordered item is paid but not here yet).
+  [re(`${L}(?:đã|da)\\s+(?:bán|ban|pass|thanh\\s+lý|thanh\\s+ly)(?:\\s+(?:rồi|roi))?${R}`), 'sold'],
+  [re(`${L}(?:bán|ban)\\s+(?:rồi|roi)${R}`), 'sold'],
+  [re(`${L}(?:hàng\\s+|hang\\s+)?(?:đang|dang)\\s+(?:về|ve|ship|giao)${R}`), 'ordered'],
+  [re(`${L}chờ\\s+(?:hàng|ship)${R}`), 'ordered'],
+  [re(`${L}(?:đã|da)\\s+(?:đặt|dat|order|chốt\\s+đơn|chot\\s+don)(?:\\s+(?:hàng|hang|rồi|roi))?${R}`), 'ordered'],
+  [re(`${L}(?:đặt|dat|order)\\s+(?:rồi|roi)${R}`), 'ordered'],
+  [re(`${L}(?:đã|da)\\s+(?:mua|có|co)(?:\\s+(?:rồi|roi))?${R}`), 'bought'],
+  [re(`${L}(?:mua)\\s+(?:rồi|roi)${R}`), 'bought'],
   [re(`${L}(?:chưa|chua)\\s+(?:mua|lắp|lap)${R}`), 'planned'],
 ];
 
@@ -153,8 +161,8 @@ export function parseQuickAdd(input: string): QuickAddResult {
   let text = ` ${input.normalize('NFC').replace(/\s+/g, ' ').trim()} `;
 
   // 1. status keywords anywhere
-  // Every status phrase is removed from the text; the strongest one wins (installed > bought > planned).
-  const rank: Record<PartStatus, number> = { planned: 0, bought: 1, installed: 2 };
+  // Every status phrase is removed from the text; the furthest one wins (sold > installed > bought > ordered > planned).
+  const rank: Record<PartStatus, number> = { planned: 0, ordered: 1, bought: 2, installed: 3, sold: 4 };
   let status: PartStatus = 'planned';
   for (const [pattern, st] of STATUS_PATTERNS) {
     let m: RegExpExecArray | null;

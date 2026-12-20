@@ -273,3 +273,50 @@ Many catalog models have no image. Any logged-in member can set a sample photo f
 - Member photos show `Ảnh thành viên · <Tên>` and, for my own, a **Gỡ ảnh** link (with confirmation).
 - Garage: a card whose bike has no cover photo and whose model has no image shows **"Thêm ảnh mẫu"**; member model images show a small "Ảnh: <Tên>" label. The bike menu gains *Thêm ảnh mẫu*, *Dùng ảnh xe này làm ảnh mẫu* (bike has a cover photo, model has no image) and *Gỡ ảnh mẫu* (my member photo). Under the bike row, the selected bike shows a strip "<Model> chưa có ảnh mẫu" with **Dùng ảnh xe này làm ảnh mẫu** (or **Thêm ảnh mẫu** without cover), or "Ảnh mẫu của <Model>: Ảnh thành viên · Tên · Gỡ ảnh" for my own.
 - The garage bike menu is now positioned against the viewport (`Menu fixed`), so it is no longer clipped by the horizontally scrolling bike row.
+
+## v1.7 — "Hàng đang về", "Đã bán" & stock part name (added 2026-12-20)
+Server + web; Android frozen. No field renamed or removed; old clients keep working (see *Compatibility*).
+
+### Part status
+`status` ∈ `planned` (Dự định) → `ordered` (Hàng đang về) → `bought` (Đã mua) → `installed` (Đã lắp) → `sold` (Đã bán). Unknown value → 400 "Trạng thái không hợp lệ".
+
+### Part gains (migration 007)
+- `expectedAt` String? `YYYY-MM-DD` — ngày dự kiến hàng về (meaningful for `ordered`). 400 "Ngày dự kiến về không hợp lệ".
+- `soldPrice` Long? ≥ 0 (VND, whole line, not per unit) — giá bán lại (meaningful for `sold`). 400 "Giá bán lại không hợp lệ".
+- `soldAt` String? `YYYY-MM-DD` — ngày bán. 400 "Ngày bán không hợp lệ".
+- `stockName` String? ≤ 120 — tên đồ zin đã tháo (e.g. "Pô zin"). 400 "Tên đồ zin không hợp lệ". `null` = not named: clients show a suggestion derived from the part's name/category (web: `web/src/lib/parts.ts` `suggestStockName`, e.g. Pô Akrapovic → "Pô zin", category wheels → "Mâm zin", fallback "Đồ zin").
+- All four: POST /notes/:id/parts and PATCH /parts/:id accept them (omitted = unchanged; `null` or `""` clears). They are **stored independently of `status`**, with one exception: a PATCH that sets `status` to anything but `ordered` without sending `expectedAt` clears `expectedAt` (so a chip tap doesn't leave a stale date that resurfaces later). `soldPrice`/`soldAt` are never cleared by a status change; the server only counts `soldPrice` while `status = sold`. The web editor sends `expectedAt` only for ordered and `soldPrice`/`soldAt` only for sold (null otherwise).
+- POST /notes/:id/duplicate: all parts → planned; `expectedAt`, `soldPrice`, `soldAt`, `stockName` reset (like `stockPart`).
+
+### Totals (Note, NoteSummary, /me/stats)
+- `spent` (Đã chi) = Σ(price × quantity + laborCost) over **ordered | bought | installed | sold** — everything already paid for. `planned` stays "dự kiến" (`plannedTotal`). *(v1.0–v1.6: bought | installed.)*
+- `total` unchanged (all parts); `plannedTotal + orderedTotal + boughtTotal + installedTotal + soldTotal = total`.
+- NoteSummary + Note gain: `orderedCount`, `soldCount`, `recovered` (Thu lại = Σ soldPrice of parts with status sold; null price = 0), `netSpent` (Thực chi = spent − recovered).
+- Note (detail) gains `orderedTotal`, `soldTotal` (purchase cost + labor of those parts).
+- `installedCount`, `boughtCount`, `plannedCount`, `installedTotal`, `boughtTotal`, `plannedTotal` keep their meaning (that status only) — so "đang lắp" counts never include sold parts.
+- GET /me/stats → `{ bikes, notes, spent, recovered, netSpent }` (same definitions, over all the user's parts).
+- Example: planned 350k · ordered 3.2tr (incl. 200k công) · bought 1tr · installed 2tr · sold 8tr (bán lại 5tr) → total 14.55tr, spent 14.2tr, recovered 5tr, netSpent 9.2tr.
+
+### Note status (auto)
+Sold parts are no longer on the bike and are ignored: no parts → planning; all non-sold parts planned → planning; all non-sold parts installed, or every part sold → done; otherwise in_progress (ordered counts as progress).
+
+### Legal
+A sold part is no longer on the bike: `legal.highCount`, `legal.lowCount`, `legal.maxFine` (Note + NoteSummary) exclude parts with status sold. The part keeps its own `legalRisk`/`legalRuleKey` (so the hint comes back if it is set back to installed); the web hides its risk badge and leaves it out of the Pháp lý card.
+
+### Quick-add
+New status keywords (diacritics optional): `đang về`, `hàng đang về`, `đang ship`, `đang giao`, `chờ hàng`, `chờ ship`, `đã đặt`, `đã đặt hàng`, `đã order`, `đã chốt đơn`, `đặt rồi` → `ordered`; `đã bán`, `bán rồi`, `đã pass`, `đã thanh lý` → `sold`. When several appear, the furthest along wins (sold > installed > bought > ordered > planned). **Change:** `đã đặt` / `đã order` / `đặt rồi` used to give `bought`; they now give `ordered`. `đã mua`, `mua rồi`, `đã có` → bought, `đã lắp` → installed, `chưa mua` → planned are unchanged.
+
+### Migration 007 (`server/migrations/007_part_status_v17.sql`)
+Idempotent. Drops `parts_status_check` (the name Postgres gave the inline CHECK of migration 001) and any other CHECK on `parts` mentioning `status`, re-adds `parts_status_check` with the 5 values; `ADD COLUMN IF NOT EXISTS expected_at date, sold_price bigint, sold_at date, stock_name text` with `parts_sold_price_check (≥ 0)` and `parts_stock_name_check (≤ 120 chars)`. Existing rows are untouched (stock_name stays NULL → UI suggestion).
+
+### Compatibility
+- Old clients (Android v1.0) sending `planned|bought|installed` work unchanged; PATCH without the new fields leaves them as they are.
+- Old clients may now *receive* `ordered`/`sold` in Part.status (only if the part was set so on the web or via the new quick-add keywords). Android parses `status` as a plain String; how it renders an unknown value is up to that client (not changed — Android is frozen). Its "đã chi" now also includes ordered/sold parts (server-side `spent`).
+
+### Web
+- PartEditor: 5-option status picker (flow row Dự định · Hàng đang về · Đã mua · Đã lắp, "Đã bán" below); Hàng đang về shows **Ngày dự kiến về** + "Còn N ngày" / "Đã quá ngày hẹn N ngày"; Đã bán shows **Giá bán lại** + **Ngày bán** (defaults to today). With a stock option chosen: **Tên đồ zin** input, prefilled with the suggestion (follows name/category until edited).
+- Status chip tap cycles planned → ordered → bought → installed → planned; a sold chip opens the editor (selling needs price/date).
+- Note detail: filter chips with counts (Tất cả · Hàng đang về · Đã lắp · Đã mua · Dự định · Đã bán; empty ones hidden), a summary line for the active filter ("2 món · giá mua … · thu lại …", "1 món trễ hẹn"); cost card shows đang về / đã bán and, when something was sold, **Đã chi · Thu lại · Thực chi**. Badges: "Dự kiến về dd/mm/yyyy", overdue → orange "Trễ N ngày · hẹn …" + orange chip outline; sold → "Bán lại 3tr · dd/mm/yyyy"; sold rows dimmed. `?loc=ordered|sold` opens a note pre-filtered.
+- Notes list: chips Tất cả · Hàng đang về (N món) · Đã bán (N món) filter notes that contain such items; cards' progress text includes "N đang về · N đã bán"; progress bar adds a striped amber "đang về" segment and excludes sold parts.
+- StockCard and CSV: "<tên đồ zin> · thay bằng <tên món mới>" (fixes the card showing the new part's name as the stock part). CSV gains columns Ngày dự kiến về, Giá bán lại, Ngày bán, Tình trạng đồ zin; sold parts have no legal risk in the CSV.
+- Tests: `web/tests/parts.test.ts` (`npm test` in web/, Node ≥ 22.6 `--experimental-strip-types`).

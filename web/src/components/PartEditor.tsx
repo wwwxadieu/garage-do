@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, errMsg } from '../lib/api';
-import { CATEGORIES, parsePrice, PART_STATUS_LABEL, thousands } from '../lib/format';
+import { CATEGORIES, parsePrice, PART_STATUS_LABEL, PART_STATUSES, statusOf, thousands } from '../lib/format';
+import { daysUntil, suggestStockName, todayVN } from '../lib/parts';
 import { downscaleImage, forgetPhoto } from '../lib/photos';
 import { RISK_LABEL, STOCK_OPTIONS, suggestRule, useLegalRules } from '../lib/legal';
 import type { LegalRisk, Part, PartInput, PartStatus, Photo, StockPart } from '../lib/types';
@@ -8,7 +9,6 @@ import { IconCamera, IconChevron, IconTrash, IconWarn } from './Icons';
 import { RuleSheet } from './Legal';
 import { AuthImage, ErrorBox, Modal } from './ui';
 
-const STATUSES: PartStatus[] = ['planned', 'bought', 'installed'];
 type RiskMode = 'auto' | 'none' | 'low' | 'high';
 const RISK_MODES: RiskMode[] = ['auto', 'none', 'low', 'high'];
 const MAX_RECEIPTS = 10;
@@ -52,6 +52,13 @@ export function PartEditor({
   const [warranty, setWarranty] = useState('');
   const [stock, setStock] = useState<StockPart | null>(null);
   const [stockNote, setStockNote] = useState('');
+  // v1.7
+  const [expectedAt, setExpectedAt] = useState('');
+  const [soldPrice, setSoldPrice] = useState('');
+  const [soldAt, setSoldAt] = useState('');
+  /** Typed stock name; while untouched the input follows the suggestion from name/category. */
+  const [stockName, setStockName] = useState('');
+  const [stockNameEdited, setStockNameEdited] = useState(false);
   const [riskMode, setRiskMode] = useState<RiskMode>('auto');
   const [newReceipts, setNewReceipts] = useState<NewFile[]>([]);
   const [removedReceipts, setRemovedReceipts] = useState<Set<string>>(new Set());
@@ -73,7 +80,12 @@ export function PartEditor({
     setQuantity(String(part?.quantity ?? 1));
     setShop(part?.shop ?? '');
     setLink(part?.link ?? '');
-    setStatus(part?.status ?? 'planned');
+    setStatus(statusOf(part?.status));
+    setExpectedAt(part?.expectedAt?.slice(0, 10) ?? '');
+    setSoldPrice(part?.soldPrice ? thousands(part.soldPrice) : '');
+    setSoldAt(part?.soldAt?.slice(0, 10) ?? '');
+    setStockName(part?.stockName ?? '');
+    setStockNameEdited(!!part?.stockName);
     setNote(part?.note ?? '');
     setFile(null);
     setRemovePhoto(false);
@@ -133,6 +145,11 @@ export function PartEditor({
     const lab = parsePrice(labor);
     if (lab === null) return setError('Tiền công không hợp lệ. VD: 200000, 200k.');
     if (warranty && !/^\d{4}-\d{2}-\d{2}$/.test(warranty)) return setError('Ngày hết bảo hành không hợp lệ.');
+    if (status === 'ordered' && expectedAt && !/^\d{4}-\d{2}-\d{2}$/.test(expectedAt)) return setError('Ngày dự kiến về không hợp lệ.');
+    const sp = status === 'sold' ? parsePrice(soldPrice) : 0;
+    if (sp === null) return setError('Giá bán lại không hợp lệ. VD: 2tr5, 2500000.');
+    if (status === 'sold' && soldAt && !/^\d{4}-\d{2}-\d{2}$/.test(soldAt)) return setError('Ngày bán không hợp lệ.');
+    const stockNameValue = stock ? (stockNameEdited ? stockName.trim() : suggestedStockName) : '';
     const l = link.trim();
     const body: PartInput = {
       name: n,
@@ -148,6 +165,11 @@ export function PartEditor({
       warrantyUntil: warranty || null,
       stockPart: stock,
       stockNote: stock ? stockNote.trim() || null : null,
+      stockName: stockNameValue ? stockNameValue.slice(0, 120) : null,
+      // v1.7: the extra fields only belong to their status (the server counts them only there).
+      expectedAt: status === 'ordered' ? expectedAt || null : null,
+      soldPrice: status === 'sold' && sp ? sp : null,
+      soldAt: status === 'sold' ? soldAt || null : null,
       ...legalPatch(),
     };
     setBusy(true);
@@ -198,6 +220,14 @@ export function PartEditor({
   }
 
   const showExisting = existingPhoto && !removePhoto && !file;
+  const suggestedStockName = suggestStockName(name, category);
+  const stockNameShown = stockNameEdited ? stockName : suggestedStockName;
+  const expectedIn = status === 'ordered' ? daysUntil(expectedAt) : null;
+  const pickStatus = (s: PartStatus) => {
+    setStatus(s);
+    // Selling: default the date to today (Việt Nam).
+    if (s === 'sold' && !soldAt) setSoldAt(todayVN());
+  };
   const keptReceipts = receipts.filter((r) => !removedReceipts.has(r.id));
   const receiptCount = keptReceipts.length + newReceipts.length;
 
@@ -312,13 +342,58 @@ export function PartEditor({
 
         <fieldset className="field-set">
           <legend>Trạng thái</legend>
-          <div className="grid-3">
-            {STATUSES.map((s) => (
-              <button key={s} type="button" className={`status-opt s-${s}${status === s ? ' on' : ''}`} aria-pressed={status === s} onClick={() => setStatus(s)}>
+          <div className="status-grid" role="group" aria-label="Trạng thái món đồ">
+            {PART_STATUSES.map((s) => (
+              <button key={s} type="button" className={`status-opt s-${s}${status === s ? ' on' : ''}`} aria-pressed={status === s} onClick={() => pickStatus(s)}>
                 {PART_STATUS_LABEL[s]}
               </button>
             ))}
           </div>
+          {status === 'ordered' && (
+            <>
+              <div className="status-extra one">
+                <label className="field">
+                  Ngày dự kiến về
+                  <input type="date" value={expectedAt} onChange={(e) => setExpectedAt(e.target.value)} className="date-input" />
+                </label>
+              </div>
+              <p className={`status-hint${expectedIn !== null && expectedIn < 0 ? ' warn' : ''}`}>
+                {expectedIn === null
+                  ? 'Đã đặt / đã chuyển tiền, hàng chưa tới. Tiền đã tính vào “Đã chi”.'
+                  : expectedIn < 0
+                    ? `Đã quá ngày hẹn ${-expectedIn} ngày — nên hỏi lại shop.`
+                    : expectedIn === 0
+                      ? 'Hàng hẹn về hôm nay.'
+                      : `Còn ${expectedIn} ngày nữa hàng về.`}
+              </p>
+            </>
+          )}
+          {status === 'sold' && (
+            <>
+              <div className="status-extra">
+                <label className="field">
+                  Giá bán lại (đ)
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    className="mono-input"
+                    value={soldPrice}
+                    onChange={(e) => setSoldPrice(e.target.value)}
+                    onBlur={() => {
+                      const v = parsePrice(soldPrice);
+                      if (v !== null && v > 0) setSoldPrice(thousands(v));
+                    }}
+                    placeholder="Thu lại bao nhiêu"
+                  />
+                </label>
+                <label className="field">
+                  Ngày bán
+                  <input type="date" value={soldAt} onChange={(e) => setSoldAt(e.target.value)} className="date-input" />
+                </label>
+              </div>
+              <p className="status-hint">Món đã bán không còn trên xe: không tính vào cảnh báo pháp lý. Giá bán lại được trừ vào “Đã chi”.</p>
+            </>
+          )}
         </fieldset>
 
         <label className="field">
@@ -427,6 +502,26 @@ export function PartEditor({
                   </button>
                 ))}
               </div>
+              {stock && (
+                <label className="field">
+                  Tên đồ zin
+                  <input
+                    type="text"
+                    value={stockNameShown}
+                    onChange={(e) => {
+                      setStockNameEdited(true);
+                      setStockName(e.target.value);
+                    }}
+                    onBlur={() => {
+                      // Emptied → back to following the suggestion.
+                      if (!stockName.trim()) setStockNameEdited(false);
+                    }}
+                    placeholder={suggestedStockName}
+                    maxLength={120}
+                  />
+                  <span className="muted xsmall">Món zin bị thay ra, VD “{suggestedStockName}” — không phải món mới.</span>
+                </label>
+              )}
               {stock && (
                 <label className="field">
                   <span className="sr-only">Ghi chú đồ zin</span>

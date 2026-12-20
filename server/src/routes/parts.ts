@@ -52,9 +52,14 @@ const v12 = {
   stockNote: optText(500),
   legalRisk: z.enum(LEGAL_RISKS).optional(),
   legalRuleKey,
+  // v1.7
+  expectedAt: dateText,
+  soldPrice: z.number().int().min(0).max(MAX_PRICE).nullish().transform((v) => (v === undefined ? undefined : v ?? null)),
+  soldAt: dateText,
+  stockName: optText(120),
 };
 
-const PartCreate = z.object({
+export const PartCreate = z.object({
   name: trimmed(1, 200),
   category: z.enum(CATEGORIES).default('other'),
   price: z.number().int().min(0).max(MAX_PRICE).default(0),
@@ -65,7 +70,7 @@ const PartCreate = z.object({
   note: optText(2000),
   ...v12,
 });
-const PartPatch = z.object({
+export const PartPatch = z.object({
   name: trimmed(1, 200).optional(),
   category: z.enum(CATEGORIES).optional(),
   price: z.number().int().min(0).max(MAX_PRICE).optional(),
@@ -102,6 +107,10 @@ interface NewPart {
   stockNote?: string | null;
   legalRisk?: LegalRisk;
   legalRuleKey?: string | null;
+  expectedAt?: string | null;
+  soldPrice?: number | null;
+  soldAt?: string | null;
+  stockName?: string | null;
 }
 
 interface LegalState {
@@ -156,12 +165,13 @@ async function insertPart(sql: Sql, ownerId: string, noteId: string, p: NewPart)
   const [row] = await sql<PartRow[]>`
     INSERT INTO parts (owner_id, note_id, name, category, price, quantity, shop, link, status, note, position,
                        labor_cost, install_note, warranty_until, stock_part, stock_note,
-                       legal_risk, legal_rule_key, legal_auto)
+                       legal_risk, legal_rule_key, legal_auto, expected_at, sold_price, sold_at, stock_name)
     VALUES (${ownerId}, ${noteId}, ${p.name}, ${p.category}, ${p.price}, ${p.quantity}, ${p.shop ?? null},
             ${p.link ?? null}, ${p.status}, ${p.note ?? null},
             (SELECT coalesce(max(position) + 1, 0) FROM parts WHERE note_id = ${noteId}),
             ${p.laborCost ?? 0}, ${p.installNote ?? null}, ${p.warrantyUntil ?? null}, ${p.stockPart ?? null},
-            ${p.stockNote ?? null}, ${legal.legal_risk}, ${legal.legal_rule_key}, ${legal.legal_auto})
+            ${p.stockNote ?? null}, ${legal.legal_risk}, ${legal.legal_rule_key}, ${legal.legal_auto},
+            ${p.expectedAt ?? null}, ${p.soldPrice ?? null}, ${p.soldAt ?? null}, ${p.stockName ?? null})
     RETURNING *`;
   await touchNote(sql, ownerId, noteId);
   return row;
@@ -205,10 +215,18 @@ export const partRoutes: FastifyPluginAsync<{ sql: Sql }> = async (app, { sql })
         warrantyUntil: 'warranty_until',
         stockPart: 'stock_part',
         stockNote: 'stock_note',
+        expectedAt: 'expected_at',
+        soldPrice: 'sold_price',
+        soldAt: 'sold_at',
+        stockName: 'stock_name',
       } as const;
       for (const [k, col] of Object.entries(cols12) as [keyof typeof cols12, string][]) {
         if (body[k] !== undefined) set[col] = body[k];
       }
+      // v1.7: a status change away from "Hàng đang về" (e.g. the web chip tap) drops the stale expected date, like
+      // the editor does, so cycling back to ordered later doesn't show an old "Trễ … ngày". Sold price/date are kept
+      // (only counted while sold) so an old client that cycles a sold part by mistake loses nothing.
+      if (body.status !== undefined && body.status !== 'ordered' && body.expectedAt === undefined) set.expected_at = null;
       const legal = legalForPatch(
         { name: cur.name, category: cur.category, legal_risk: cur.legal_risk as LegalRisk, legal_rule_key: cur.legal_rule_key, legal_auto: cur.legal_auto },
         body,

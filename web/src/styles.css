@@ -17,6 +17,8 @@
   --primary-hover: #ff7d36;
   --on-primary: #0e0f11;
   --bought: #5aa9ff;
+  --ordered: #e8b339;
+  --sold: #4cc38a;
   --danger: #ff5c5c;
   --radius: 16px;
   --font-head: 'Barlow Condensed', 'Arial Narrow', sans-serif;
@@ -234,11 +236,16 @@ label:focus-within:has(> .sr-only:focus-visible) {
 .chip-status.s-installed { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
 .chip-status.s-bought { background: transparent; color: var(--bought); border-color: var(--bought); }
 .chip-status.s-planned { background: transparent; color: var(--text-2); border-color: var(--line-strong); }
+.chip-status.s-ordered { background: transparent; color: var(--ordered); border-color: var(--ordered); border-style: dashed; }
+.chip-status.s-sold { background: rgba(76, 195, 138, 0.12); color: var(--sold); border-color: rgba(76, 195, 138, 0.5); }
+.chip-status.warn { border-color: #ff9a3d; color: #ffb066; border-style: solid; }
 .chip-status.is-button { position: relative; min-height: 28px; }
 .chip-status.is-button::after { content: ''; position: absolute; inset: -8px -4px; }
 .chip-status.is-button:hover.s-installed { background: var(--primary-hover); }
 .chip-status.is-button:hover.s-bought { background: rgba(90, 169, 255, 0.12); }
 .chip-status.is-button:hover.s-planned { background: rgba(255, 255, 255, 0.06); }
+.chip-status.is-button:hover.s-ordered { background: rgba(232, 179, 57, 0.12); }
+.chip-status.is-button:hover.s-sold { background: rgba(76, 195, 138, 0.2); }
 
 .chip-note {
   flex-shrink: 0; font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px;
@@ -255,6 +262,16 @@ label:focus-within:has(> .sr-only:focus-visible) {
 .status-opt.on.s-planned { background: var(--surface); color: var(--text-2); border-color: var(--line-strong); }
 .status-opt.on.s-bought { background: var(--surface); color: var(--bought); border-color: var(--bought); }
 .status-opt.on.s-installed { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.status-opt.on.s-ordered { background: rgba(232, 179, 57, 0.1); color: var(--ordered); border-color: var(--ordered); }
+.status-opt.on.s-sold { background: rgba(76, 195, 138, 0.12); color: var(--sold); border-color: var(--sold); }
+/* v1.7: 5 statuses — flow row (Dự định → Đang về → Đã mua → Đã lắp) + "Đã bán" on its own row */
+.status-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.status-grid .status-opt { height: 52px; font-size: 13.5px; line-height: 1.15; padding: 0 4px; }
+.status-grid .status-opt.s-sold { grid-column: 1 / -1; height: 44px; }
+.status-extra { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+.status-extra.one { grid-template-columns: minmax(0, 1fr); }
+.status-hint { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+.status-hint.warn { color: #ffb066; }
 
 .progress { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); gap: 2px; }
 .progress.thick { height: 10px; border-radius: 5px; }
@@ -262,10 +279,11 @@ label:focus-within:has(> .sr-only:focus-visible) {
 .progress > div[style*="width: 0%"] { display: none; }
 .seg-installed { background: var(--primary); }
 .seg-bought { background: var(--bought); }
+.seg-ordered { background: repeating-linear-gradient(135deg, var(--ordered) 0 4px, rgba(232, 179, 57, 0.55) 4px 8px); }
 .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
 .legend span { display: flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-.sw-installed { background: var(--primary); } .sw-bought { background: var(--bought); } .sw-planned { background: var(--line); }
+.sw-installed { background: var(--primary); } .sw-bought { background: var(--bought); } .sw-planned { background: var(--line); } .sw-ordered { background: var(--ordered); }
 
 /* ---------- feedback ---------- */
 .loading { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 14px; padding: 16px 4px; }
@@ -858,3 +876,29 @@ label:focus-within:has(> .sr-only:focus-visible) {
 }
 .sample-strip .btn { flex-shrink: 0; }
 @media (max-width: 520px) { .sample-strip .btn { width: 100%; } }
+
+/* ---------- v1.7: statuses Hàng đang về / Đã bán, net cost, stock name ---------- */
+.c-ordered { color: var(--ordered); }
+.c-sold { color: var(--sold); }
+.badge.b-ordered { border-color: rgba(232, 179, 57, 0.6); color: var(--ordered); }
+.badge.b-overdue { border-color: #ff9a3d; color: #ffb066; background: rgba(255, 154, 61, 0.08); }
+.badge.b-sold { border-color: rgba(76, 195, 138, 0.5); color: var(--sold); }
+.cost-net { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--surface2); font-size: 13px; }
+.cost-net .mono { margin-top: 2px; font-size: 14px; }
+.cost-net .net { color: var(--text); font-weight: 600; }
+.cost-breakdown.five { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 10px; }
+.part-card.is-sold .part-name, .parts-table tr.is-sold .cell-btn { color: var(--muted); }
+.part-card.is-sold .part-thumb { opacity: .6; }
+.stock-line { font-weight: 600; color: var(--text); }
+.stock-line .muted { font-weight: 500; }
+.filter-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 0 2px 2px; }
+.filter-chips::-webkit-scrollbar { display: none; }
+.filter-chips .chip { flex-shrink: 0; white-space: nowrap; }
+.chip .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.dot.d-ordered { background: var(--ordered); } .dot.d-sold { background: var(--sold); } .dot.d-installed { background: var(--primary); }
+.dot.d-bought { background: var(--bought); } .dot.d-planned { background: var(--line-strong); }
+.note-flags { display: flex; gap: 6px; flex-wrap: wrap; }
+.filter-sum { margin: -4px 0 0; }
+.c-warn { color: #ffb066; }
+.stock-card .stock-name { display: block; min-width: 0; line-height: 1.35; padding: 4px 0; text-decoration: none; }
+.stock-card .stock-name .stock-line { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }

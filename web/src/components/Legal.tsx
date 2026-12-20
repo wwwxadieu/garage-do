@@ -1,4 +1,5 @@
-import { money } from '../lib/format';
+import { money, moneyShort } from '../lib/format';
+import { daysUntil, isOverdue, stockNameOf } from '../lib/parts';
 import { dayText, daysLeft, fineRange, parseDay, RISK_LABEL, STOCK_LABEL } from '../lib/legal';
 import type { LegalRule, LegalRules, Part } from '../lib/types';
 import { IconBox, IconExternal, IconShield, IconWarn } from './Icons';
@@ -34,12 +35,43 @@ export function WarrantyBadge({ until }: { until: string | null | undefined }) {
   );
 }
 
+/** v1.7: "Về 24/12" for Hàng đang về (warning once the date has passed), "Bán lại 5tr · 01/12/2026" for Đã bán. */
+export function StatusBadge({ part }: { part: Part }) {
+  if (part.status === 'ordered') {
+    const d = parseDay(part.expectedAt);
+    if (!d) return null;
+    if (isOverdue(part)) {
+      const late = -(daysUntil(part.expectedAt) ?? 0);
+      return (
+        <span className="badge b-overdue" title={`Quá ngày dự kiến ${late} ngày — hỏi lại shop`}>
+          <IconWarn size={12} />
+          Trễ {late} ngày · hẹn {dayText(d)}
+        </span>
+      );
+    }
+    return <span className="badge b-ordered">Dự kiến về {dayText(d)}</span>;
+  }
+  if (part.status === 'sold' && (part.soldPrice || part.soldAt)) {
+    const d = parseDay(part.soldAt);
+    return (
+      <span className="badge b-sold">
+        {part.soldPrice ? `Bán lại ${moneyShort(part.soldPrice)}` : 'Đã bán'}
+        {d && ` · ${dayText(d)}`}
+      </span>
+    );
+  }
+  return null;
+}
+
 export function PartBadges({ part }: { part: Part }) {
-  const risk = part.legalRisk === 'high' || part.legalRisk === 'low';
-  if (!risk && !part.warrantyUntil) return null;
+  // A sold part is no longer on the bike: no legal-risk badge for it.
+  const risk = part.status !== 'sold' && (part.legalRisk === 'high' || part.legalRisk === 'low');
+  const status = (part.status === 'ordered' && !!part.expectedAt) || (part.status === 'sold' && (!!part.soldPrice || !!part.soldAt));
+  if (!risk && !part.warrantyUntil && !status) return null;
   return (
     <span className="badges">
-      <RiskBadge risk={part.legalRisk} />
+      <StatusBadge part={part} />
+      {risk && <RiskBadge risk={part.legalRisk} />}
       <WarrantyBadge until={part.warrantyUntil} />
     </span>
   );
@@ -133,7 +165,8 @@ export function LegalCard({
   rules: LegalRules | null;
   onOpenPart: (p: Part) => void;
 }) {
-  const affected = parts.filter((p) => p.legalRisk === 'high' || p.legalRisk === 'low');
+  // v1.7: sold parts are off the bike → never a legal risk.
+  const affected = parts.filter((p) => p.status !== 'sold' && (p.legalRisk === 'high' || p.legalRisk === 'low'));
   const byRule = new Map<string, Part[]>();
   for (const p of affected) {
     const k = p.legalRuleKey ?? '';
@@ -203,7 +236,11 @@ export function StockCard({ parts, onOpenPart }: { parts: Part[]; onOpenPart: (p
         {list.map((p) => (
           <li key={p.id}>
             <div className="row between gap-s align-center">
-              <button type="button" className="btn-link stock-name" onClick={() => onOpenPart(p)}>{p.name}</button>
+              {/* v1.7: the stock part's own name ("Pô zin"), not the new part's name */}
+              <button type="button" className="btn-link stock-name" onClick={() => onOpenPart(p)}>
+                <span className="stock-line">{stockNameOf(p)}</span>
+                <span className="muted small"> · thay bằng {p.name}</span>
+              </button>
               <span className={`badge s-${p.stockPart}`}>{STOCK_LABEL[p.stockPart!].replace(' đồ zin', '')}</span>
             </div>
             {p.stockNote && <div className="muted small">{p.stockNote}</div>}

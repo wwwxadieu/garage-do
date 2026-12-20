@@ -21,6 +21,8 @@ export default function NotesPage() {
   const { bikes, bikesError, selectedBikeId, bumpNotes, reloadBikes, visibleBikes, ownedStyles, styleFilter, setStyleFilter } = useGarage();
   const { notes, error, retry } = useNotes(bikes ? '*' : null);
   const [query, setQuery] = useState('');
+  /** v1.7: show only notes that have items "Hàng đang về" / "Đã bán". */
+  const [itemFilter, setItemFilter] = useState<'all' | 'ordered' | 'sold'>('all');
   const [creating, setCreating] = useState(false);
 
   const bikeName = useMemo(() => {
@@ -33,10 +35,20 @@ export default function NotesPage() {
     if (!notes) return null;
     const ids = styleFilter && visibleBikes ? new Set(visibleBikes.map((b) => b.id)) : null;
     const byStyle = ids ? notes.filter((n) => ids.has(n.bikeId)) : notes;
+    const byItems =
+      itemFilter === 'ordered' ? byStyle.filter((n) => (n.orderedCount ?? 0) > 0)
+        : itemFilter === 'sold' ? byStyle.filter((n) => (n.soldCount ?? 0) > 0)
+          : byStyle;
     const q = fold(query.trim());
-    if (!q) return byStyle;
-    return byStyle.filter((n) => fold(`${n.title} ${n.snippet} ${bikeName.get(n.bikeId) ?? ''}`).includes(q));
-  }, [notes, query, bikeName, styleFilter, visibleBikes]);
+    if (!q) return byItems;
+    return byItems.filter((n) => fold(`${n.title} ${n.snippet} ${bikeName.get(n.bikeId) ?? ''}`).includes(q));
+  }, [notes, query, bikeName, styleFilter, visibleBikes, itemFilter]);
+
+  /** Item counts over all notes, for the chips. */
+  const itemCounts = useMemo(() => ({
+    ordered: notes?.reduce((a, n) => a + (n.orderedCount ?? 0), 0) ?? 0,
+    sold: notes?.reduce((a, n) => a + (n.soldCount ?? 0), 0) ?? 0,
+  }), [notes]);
 
   // Narrow screens: /ghi-chu/:id is the full-screen note.
   if (id && !wide) return <NoteDetail key={id} noteId={id} />;
@@ -72,6 +84,17 @@ export default function NotesPage() {
         <IconSearch size={20} />
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Tìm theo tên ghi chú, xe…" />
       </label>
+      {(itemCounts.ordered > 0 || itemCounts.sold > 0 || itemFilter !== 'all') && (
+        <div className="chips filter-chips" role="group" aria-label="Lọc ghi chú theo món">
+          {([['all', 'Tất cả'], ['ordered', 'Hàng đang về'], ['sold', 'Đã bán']] as const).map(([k, l]) => (
+            <button key={k} type="button" className={`chip${itemFilter === k ? ' on' : ''}`} aria-pressed={itemFilter === k} onClick={() => setItemFilter(k)}>
+              {k !== 'all' && <i className={`dot d-${k}`} aria-hidden="true" />}
+              {l}
+              {k !== 'all' && <span className="chip-count">{itemCounts[k]} món</span>}
+            </button>
+          ))}
+        </div>
+      )}
       {FEATURES.garageStyleFilter && ownedStyles.length > 1 && (
         <StyleChips className="scroll-chips" options={ownedStyles} value={styleFilter} onChange={setStyleFilter} label="Lọc ghi chú theo kiểu xe" />
       )}
@@ -84,11 +107,11 @@ export default function NotesPage() {
         </EmptyBox>
       )}
       {filtered && bikes && bikes.length > 0 && filtered.length === 0 && (
-        <EmptyBox>{query || styleFilter ? 'Không tìm thấy ghi chú phù hợp.' : 'Chưa có ghi chú nào.'}</EmptyBox>
+        <EmptyBox>{query || styleFilter || itemFilter !== 'all' ? 'Không tìm thấy ghi chú phù hợp.' : 'Chưa có ghi chú nào.'}</EmptyBox>
       )}
       <div className="stack gap-m">
         {filtered?.map((n) => (
-          <NoteCard key={n.id} note={n} to={`/ghi-chu/${n.id}`} selected={n.id === selectedId} bikeName={bikeName.get(n.bikeId)} />
+          <NoteCard key={n.id} note={n} to={`/ghi-chu/${n.id}${itemFilter !== 'all' ? `?loc=${itemFilter}` : ''}`} selected={n.id === selectedId} bikeName={bikeName.get(n.bikeId)} />
         ))}
       </div>
       {filtered && filtered.length > 0 && <Legend />}
