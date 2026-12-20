@@ -57,6 +57,12 @@ export default function AccountPage() {
           <div className="stat"><div className="mono stat-v">{stats.bikes}</div><div className="muted small-plus">Xe</div></div>
           <div className="stat"><div className="mono stat-v">{stats.notes}</div><div className="muted small-plus">Ghi chú</div></div>
           <div className="stat"><div className="mono stat-v c-primary">{moneyShort(stats.spent)}</div><div className="muted small-plus">Đã chi</div></div>
+          {(stats.bikesSold ?? 0) > 0 && (
+            <div className="stat stat-wide">
+              <div className="mono stat-v">{moneyShort(stats.bikeSoldRecovered ?? 0)}</div>
+              <div className="muted small-plus">Thu từ bán xe · {stats.bikesSold} xe đã bán</div>
+            </div>
+          )}
         </div>
       )}
 

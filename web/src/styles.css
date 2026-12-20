@@ -430,6 +430,7 @@ label:focus-within:has(> .sr-only:focus-visible) {
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .stat { background: var(--surface); border-radius: 14px; padding: 14px 12px; }
 .stat-v { font-size: 22px; line-height: 1.2; }
+.stat-wide { grid-column: 1 / -1; }
 .stat .muted { margin-top: 4px; font-size: 13px; }
 
 .bike-row {

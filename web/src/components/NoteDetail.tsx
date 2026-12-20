@@ -442,9 +442,10 @@ export function NoteDetail({
             e.preventDefault();
             endTitleEdit(false);
           } else if (e.key === 'Escape') {
+            // Esc lưu giống Enter (theo yêu cầu người dùng)
             e.preventDefault();
             e.stopPropagation();
-            endTitleEdit(true);
+            endTitleEdit(false);
           }
         }}
         aria-label="Tên ghi chú"
