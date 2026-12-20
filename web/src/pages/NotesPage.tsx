@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
 import { useGarage } from '../lib/garage';
-import { bikeLabel } from '../lib/format';
+import { bikeLabel, styleOf } from '../lib/format';
 import { useNotes } from '../lib/useNotes';
 import { BikeArt, IconPlus, IconSearch } from '../components/Icons';
 import { NoteDetail } from '../components/NoteDetail';
@@ -18,7 +18,7 @@ export default function NotesPage() {
   const wide = useIsWide();
   const navigate = useNavigate();
   const toast = useToast();
-  const { bikes, bikesError, selectedBikeId, bumpNotes, reloadBikes, visibleBikes, ownedStyles, styleFilter, setStyleFilter } = useGarage();
+  const { bikes, bikesError, selectedBikeId, bumpNotes, reloadBikes, ownedStyles, styleFilter, setStyleFilter } = useGarage();
   const { notes, error, retry } = useNotes(bikes ? '*' : null);
   const [query, setQuery] = useState('');
   /** v1.7: show only notes that have items "Hàng đang về" / "Đã bán". */
@@ -33,7 +33,8 @@ export default function NotesPage() {
 
   const filtered = useMemo(() => {
     if (!notes) return null;
-    const ids = styleFilter && visibleBikes ? new Set(visibleBikes.map((b) => b.id)) : null;
+    // Style filter only (the v1.8 bike-status filter is a garage view: notes of sold/incoming bikes stay listed here).
+    const ids = styleFilter && bikes ? new Set(bikes.filter((b) => styleOf(b.style) === styleFilter).map((b) => b.id)) : null;
     const byStyle = ids ? notes.filter((n) => ids.has(n.bikeId)) : notes;
     const byItems =
       itemFilter === 'ordered' ? byStyle.filter((n) => (n.orderedCount ?? 0) > 0)
@@ -42,7 +43,7 @@ export default function NotesPage() {
     const q = fold(query.trim());
     if (!q) return byItems;
     return byItems.filter((n) => fold(`${n.title} ${n.snippet} ${bikeName.get(n.bikeId) ?? ''}`).includes(q));
-  }, [notes, query, bikeName, styleFilter, visibleBikes, itemFilter]);
+  }, [notes, query, bikeName, styleFilter, bikes, itemFilter]);
 
   /** Item counts over all notes, for the chips. */
   const itemCounts = useMemo(() => ({

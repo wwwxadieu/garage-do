@@ -82,7 +82,7 @@ export function NoteDetail({
   const isDesktop = useIsDesktop();
   const toast = useToast();
   const navigate = useNavigate();
-  const { bumpNotes, reloadBikes } = useGarage();
+  const { bumpNotes, reloadBikes, bikes } = useGarage();
 
   const [note, setNote] = useState<Note | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -104,6 +104,12 @@ export function NoteDetail({
   const [uploading, setUploading] = useState<'before' | 'after' | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  // v1.8: title shows as text + pencil; tap either to rename inline (Enter/blur save, Esc cancels).
+  const [editingTitle, setEditingTitle] = useState(false);
+  const titleBefore = useRef('');
+  const titleRef = useRef<HTMLInputElement>(null);
+  // Guards against a second end (Enter/✓ then blur while the input unmounts) → no double save.
+  const titleEditing = useRef(false);
 
   const latest = useRef({ title: '', body: '' });
   const dirty = useRef(false);
@@ -207,6 +213,30 @@ export function NoteDetail({
     setTitle(v);
     latest.current.title = v;
     scheduleSave();
+  };
+  const startTitleEdit = () => {
+    titleBefore.current = latest.current.title;
+    titleEditing.current = true;
+    setEditingTitle(true);
+  };
+  useEffect(() => {
+    if (!editingTitle) return;
+    const el = titleRef.current;
+    el?.focus();
+    el?.select();
+  }, [editingTitle]);
+  /** Ends inline editing; `cancel` restores the title from before the edit. Saves right away (autosave kept). */
+  const endTitleEdit = (cancel: boolean) => {
+    if (!titleEditing.current) return;
+    titleEditing.current = false;
+    if (cancel || !latest.current.title.trim()) {
+      if (latest.current.title !== titleBefore.current) onTitle(titleBefore.current);
+    }
+    setEditingTitle(false);
+    if (dirty.current) {
+      window.clearTimeout(saveTimer.current);
+      void saveNow();
+    }
   };
   const onBody = (v: string) => {
     setBody(v);
@@ -399,15 +429,48 @@ export function NoteDetail({
   const openPart = (p: Part) => setEditor({ open: true, part: p });
 
   const editorSubtitle = `${title || note.title} · ${note.bikeName}`;
-  const titleInput = (
-    <input
-      className="title-input"
-      value={title}
-      onChange={(e) => onTitle(e.target.value)}
-      aria-label="Tên ghi chú"
-      placeholder="TÊN GHI CHÚ"
-      maxLength={120}
-    />
+  const titleInput = editingTitle ? (
+    <div className="title-row editing">
+      <input
+        ref={titleRef}
+        className="title-input"
+        value={title}
+        onChange={(e) => onTitle(e.target.value)}
+        onBlur={() => endTitleEdit(false)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            endTitleEdit(false);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            endTitleEdit(true);
+          }
+        }}
+        aria-label="Tên ghi chú"
+        placeholder="TÊN GHI CHÚ"
+        maxLength={120}
+        enterKeyHint="done"
+      />
+      <button
+        type="button"
+        className="icon-btn title-edit on"
+        aria-label="Lưu tên ghi chú"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => endTitleEdit(false)}
+      >
+        <IconCheck size={20} />
+      </button>
+    </div>
+  ) : (
+    <div className="title-row">
+      <h1 className="title-text" onClick={startTitleEdit} title="Bấm để đổi tên">
+        {title || note.title || 'Ghi chú'}
+      </h1>
+      <button type="button" className="icon-btn title-edit" aria-label="Đổi tên ghi chú" onClick={startTitleEdit}>
+        <IconEdit size={18} />
+      </button>
+    </div>
   );
   const bodyBox = (
     <section className="card note-body">
@@ -572,6 +635,10 @@ export function NoteDetail({
   );
 
   // ================= DESKTOP =================
+  // v1.8: the note's bike has been sold — notes stay readable/editable, just a subtle hint.
+  const bikeSold = !!bikes?.some((b) => b.id === note.bikeId && b.status === 'sold');
+  const soldTag = bikeSold ? <span className="bike-sold-tag" title="Ghi chú vẫn được giữ và sửa bình thường">Xe đã bán</span> : null;
+
   if (isDesktop) {
     return (
       <div className={embedded ? 'pane-pad note-desktop' : 'page page-wide note-desktop'}>
@@ -579,7 +646,7 @@ export function NoteDetail({
         <header className="nd-head">
           <div className="min0 grow">
             <div className="eyebrow c-primary">
-              {note.bikeName.toUpperCase()} <span className="muted plain">· {saveLine}</span>
+              {note.bikeName.toUpperCase()} {soldTag} <span className="muted plain">· {saveLine}</span>
             </div>
             {titleInput}
           </div>
@@ -692,7 +759,7 @@ export function NoteDetail({
       </header>
 
       <div>
-        <div className="eyebrow c-primary">{note.bikeName.toUpperCase()}</div>
+        <div className="eyebrow c-primary">{note.bikeName.toUpperCase()} {soldTag}</div>
         {titleInput}
         <div className="save-line">{saveLine}</div>
       </div>

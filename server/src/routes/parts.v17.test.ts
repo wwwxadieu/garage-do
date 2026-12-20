@@ -186,7 +186,10 @@ test('v1.7 routes against Postgres: statuses, totals, legal exclusion, stock nam
       assert.equal(list[0].orderedCount, 1);
 
       const stats = (await call('GET', '/me/stats')).body;
-      assert.deepEqual(stats, { bikes: 1, notes: 1, spent: n.spent, recovered: 5_000_000, netSpent: n.spent - 5_000_000 });
+      assert.deepEqual(stats, {
+        bikes: 1, notes: 1, spent: n.spent, recovered: 5_000_000, netSpent: n.spent - 5_000_000,
+        bikesOwned: 1, bikesIncoming: 0, bikesSold: 0, bikeSoldRecovered: 0, // v1.8
+      });
 
       // sold_price is only counted while the part is sold
       await call('PATCH', `/parts/${sold.id}`, { status: 'installed' });

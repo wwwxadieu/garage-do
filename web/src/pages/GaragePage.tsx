@@ -13,6 +13,8 @@ import { BikeArt, IconCamera, IconMore, IconPlus, IconSettings } from '../compon
 import { NoteDetail } from '../components/NoteDetail';
 import { useToast } from '../components/Toast';
 import { MemberCredit, UploadBar, useModelImage } from '../components/ModelImage';
+import { BikeStatusBadge, BikeStatusModal, type BikeStatusPatch } from '../components/BikeStatus';
+import { BIKE_FILTER_LABEL, BIKE_STATUSES, bikeStatusOf } from '../lib/bikes';
 import { AuthImage, Avatar, ConfirmDialog, EmptyBox, ErrorBox, Legend, Menu, NoteCard, Spinner, useIsWide } from '../components/ui';
 
 export default function GaragePage() {
@@ -20,6 +22,7 @@ export default function GaragePage() {
   const {
     bikes, bikesError, stats, selectedBikeId, selectBike, reloadBikes, bumpNotes, reloadStats,
     visibleBikes, ownedStyles, styleFilter, setStyleFilter,
+    statusFilter, setStatusFilter, statusCounts, hasStatusFilter,
   } = useGarage();
   const { notes, error, retry } = useNotes(selectedBikeId);
   const wide = useIsWide();
@@ -31,6 +34,8 @@ export default function GaragePage() {
   const [busyDelete, setBusyDelete] = useState(false);
   const [restyling, setRestyling] = useState<Bike | null>(null);
   const [busyStyle, setBusyStyle] = useState(false);
+  const [statusOf, setStatusOf] = useState<Bike | null>(null);
+  const [busyStatus, setBusyStatus] = useState(false);
 
   const bike = bikes?.find((b) => b.id === selectedBikeId) ?? null;
 
@@ -108,6 +113,22 @@ export default function GaragePage() {
     }
   };
 
+  const saveStatus = async (patch: BikeStatusPatch) => {
+    if (!statusOf) return;
+    setBusyStatus(true);
+    try {
+      await api.updateBike(statusOf.id, patch);
+      await reloadBikes();
+      reloadStats();
+      setStatusOf(null);
+      toast(patch.status === 'sold' ? 'Đã đánh dấu xe đã bán · ghi chú vẫn được giữ' : patch.status === 'incoming' ? 'Đã đánh dấu xe đang về' : 'Xe đang dùng');
+    } catch (e) {
+      toast(errMsg(e));
+    } finally {
+      setBusyStatus(false);
+    }
+  };
+
   const deleteBike = async () => {
     if (!deleting) return;
     setBusyDelete(true);
@@ -141,7 +162,8 @@ export default function GaragePage() {
       </header>
 
       <div className="stats">
-        <div className="stat"><div className="mono stat-v">{stats?.bikes ?? '–'}</div><div className="muted small-plus">Xe</div></div>
+        {/* v1.8: sold bikes are not counted (owned + incoming); older servers → all bikes. */}
+        <div className="stat"><div className="mono stat-v">{stats ? (stats.bikesOwned != null ? stats.bikesOwned + (stats.bikesIncoming ?? 0) : stats.bikes) : '–'}</div><div className="muted small-plus">Xe</div></div>
         <div className="stat"><div className="mono stat-v">{stats?.notes ?? '–'}</div><div className="muted small-plus">Ghi chú</div></div>
         <div className="stat"><div className="mono stat-v c-primary">{stats ? moneyShort(stats.spent) : '–'}</div><div className="muted small-plus">Đã chi</div></div>
       </div>
@@ -167,6 +189,25 @@ export default function GaragePage() {
             label="Lọc xe theo kiểu"
           />
         )}
+        {hasStatusFilter && (() => {
+          // v1.8: ≤ 4 short options → one segmented control (no dropdown needed).
+          const keys = ([null, ...BIKE_STATUSES] as const).filter((k) => !k || statusCounts[k] > 0);
+          return (
+            <div className="segmented small bike-status-filter" role="group" aria-label="Lọc xe theo trạng thái" style={{ gridTemplateColumns: `repeat(${keys.length}, minmax(0, 1fr))` }}>
+              {keys.map((k) => {
+                const n = k ? statusCounts[k] : statusCounts.owned + statusCounts.incoming + statusCounts.sold;
+                return (
+                  <button key={k ?? 'all'} type="button" className={statusFilter === k ? 'on' : ''} aria-pressed={statusFilter === k} onClick={() => setStatusFilter(k)}>
+                    {k === 'incoming' && <i className="dot d-ordered" aria-hidden="true" />}
+                    {k === 'sold' && <i className="dot d-sold" aria-hidden="true" />}
+                    {k ? BIKE_FILTER_LABEL[k] : 'Tất cả'}
+                    <span className="chip-count">{n}</span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
         {visibleBikes && visibleBikes.length > 0 && (
           <div className="bike-row">
             {visibleBikes.map((b) => {
@@ -175,10 +216,11 @@ export default function GaragePage() {
               const showMemberCredit = !b.coverPhotoId && b.modelImageKind === 'user' && !!b.modelImageApiUrl;
               const uploading = !!b.modelId && sample.busyId === b.modelId;
               const meta = [b.year, b.color, `${b.noteCount} ghi chú`].filter(Boolean).join(' · ');
+              const st = bikeStatusOf(b.status);
               return (
-                <div key={b.id} className={`bike-card${active ? ' active' : ''}`}>
+                <div key={b.id} className={`bike-card${active ? ' active' : ''}${st === 'sold' ? ' is-sold' : ''}`}>
                   <button type="button" className="bike-select" aria-pressed={active} onClick={() => selectBike(b.id)}>
-                    <div className="bike-art">
+                    <div className={`bike-art${b.coverPhotoId ? '' : ' is-model'}`}>
                       {b.coverPhotoId ? (
                         <AuthImage id={b.coverPhotoId} alt="" className="bike-img" />
                       ) : (
@@ -186,8 +228,8 @@ export default function GaragePage() {
                           src={b.modelImageUrl}
                           apiSrc={b.modelImageApiUrl}
                           alt={bikeLabel(b)}
-                          className="bike-img"
-                          sizes="(max-width: 600px) 50vw, 320px"
+                          className="bike-img model-img"
+                          sizes="(max-width: 600px) 90vw, 320px"
                           fallback={<BikeArt />}
                         />
                       )}
@@ -203,7 +245,10 @@ export default function GaragePage() {
                       )}
                     </div>
                     <div className="bike-text">
-                      <StyleTag style={b.style} className="bike-style" />
+                      <div className="bike-tags">
+                        <StyleTag style={b.style} className="bike-style" />
+                        <BikeStatusBadge bike={b} />
+                      </div>
                       <div className="bike-name">{b.nickname || bikeLabel(b)}</div>
                       <div className="muted small">{b.nickname ? `${bikeLabel(b)} · ${meta}` : meta}</div>
                     </div>
@@ -244,6 +289,7 @@ export default function GaragePage() {
                         ...(b.modelImageKind === 'user' && b.modelImageUploadedByMe
                           ? [{ label: 'Gỡ ảnh mẫu', danger: true, onClick: () => sample.askRemove(b.modelId!, modelLabel(b)) }]
                           : []),
+                        { label: 'Trạng thái xe…', onClick: () => setStatusOf(b) },
                         { label: 'Đổi kiểu xe', onClick: () => setRestyling(b) },
                         { label: 'Xoá xe', danger: true, onClick: () => setDeleting(b) },
                       ]}
@@ -290,6 +336,12 @@ export default function GaragePage() {
             <h2 className="h2 break min0">GHI CHÚ ĐỘ · {shortName}</h2>
             <span className="muted small nowrap">Mới sửa gần nhất</span>
           </div>
+          {bikeStatusOf(bike.status) === 'sold' && (
+            <p className="sold-hint">
+              <span className="bike-sold-tag">Xe đã bán</span>
+              Ghi chú cũ vẫn được giữ; bạn vẫn có thể thêm ghi chú mới.
+            </p>
+          )}
           {error && <ErrorBox message={error} onRetry={retry} />}
           {!notes && !error && <Spinner />}
           {notes && notes.length === 0 && <EmptyBox>Chưa có ghi chú độ nào cho xe này. Bấm “Ghi chú mới” để bắt đầu.</EmptyBox>}
@@ -324,6 +376,14 @@ export default function GaragePage() {
         busy={busyStyle}
         onSave={saveStyle}
         onClose={() => setRestyling(null)}
+      />
+
+      <BikeStatusModal
+        bike={statusOf}
+        bikeName={statusOf ? statusOf.nickname || bikeLabel(statusOf) : ''}
+        busy={busyStatus}
+        onSave={saveStatus}
+        onClose={() => setStatusOf(null)}
       />
 
       {sample.dialog}

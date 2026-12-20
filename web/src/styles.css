@@ -902,3 +902,111 @@ label:focus-within:has(> .sr-only:focus-visible) {
 .c-warn { color: #ffb066; }
 .stock-card .stock-name { display: block; min-width: 0; line-height: 1.35; padding: 4px 0; text-decoration: none; }
 .stock-card .stock-name .stock-line { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+
+/* v1.8 — bike status (Đang dùng · Hàng đang về · Đã bán) */
+.segmented.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.segmented.three button { padding: 0 4px; font-size: 14px; line-height: 1.15; }
+.bike-status-seg button.on.bs-incoming { background: rgba(232, 179, 57, 0.14); color: var(--ordered); }
+.bike-status-seg button.on.bs-sold { background: rgba(76, 195, 138, 0.14); color: var(--sold); }
+.bike-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.bike-tags .bike-style { margin-bottom: 0; }
+.bike-badge {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 20px; padding: 1px 7px; border-radius: 6px;
+  font-size: 11px; font-weight: 600; letter-spacing: .2px; max-width: 100%; border: 1px solid;
+  flex-wrap: wrap; row-gap: 0; line-height: 16px;
+}
+.bike-badge-label { white-space: nowrap; }
+.bike-badge-detail { font-family: var(--font-mono); font-weight: 500; opacity: .9; white-space: nowrap; }
+.bike-badge.b-incoming { color: var(--ordered); border-color: rgba(232, 179, 57, 0.6); border-style: dashed; background: rgba(232, 179, 57, 0.08); }
+.bike-badge.b-incoming.late { color: #ffb066; border-color: #ff9a3d; border-style: solid; background: rgba(255, 154, 61, 0.1); }
+.bike-badge.b-sold { color: var(--sold); border-color: rgba(76, 195, 138, 0.5); background: rgba(76, 195, 138, 0.1); }
+.bike-card.is-sold .bike-art, .bike-card.is-sold .bike-name, .bike-card.is-sold .bike-text .muted, .bike-card.is-sold .bike-style { opacity: .5; }
+.bike-card.is-sold .bike-art { filter: grayscale(.7); }
+.bike-card.is-sold .bike-select { background: color-mix(in srgb, var(--surface) 70%, transparent); }
+.side-bike.is-sold { opacity: .6; }
+.bike-sold-tag {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; vertical-align: 1px;
+  font-size: 10.5px; font-weight: 600; letter-spacing: .3px; color: var(--sold); background: rgba(76, 195, 138, 0.12);
+}
+.sold-hint { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.sold-hint .bike-sold-tag { flex-shrink: 0; }
+.add-status { margin-top: 4px; }
+
+/* v1.8 — catalog/model images are product shots: show the whole bike (contain), never crop it */
+.bike-art { height: auto; aspect-ratio: 16 / 10; max-height: 176px; width: 100%; }
+.bike-art.is-model { background: radial-gradient(120% 90% at 50% 40%, #2b2e34 0%, var(--surface2) 70%); }
+.bike-img.model-img { object-fit: contain; padding: 8px 10px; }
+.model-thumb { background: radial-gradient(120% 90% at 50% 40%, #2b2e34 0%, var(--surface2) 75%); }
+.model-thumb img { object-fit: contain; padding: 3px; }
+.model-hero-img { background: radial-gradient(110% 90% at 50% 40%, #2b2e34 0%, var(--surface2) 70%); }
+.model-hero-img img { object-fit: contain; padding: 12px 16px 16px; }
+
+/* v1.8 — note title: text + pencil, inline rename */
+.title-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-width: 0; }
+.title-row .title-input { margin-top: 0; flex: 1; min-width: 0; border-bottom: 2px solid var(--primary); }
+.title-text {
+  margin: 0; min-width: 0; cursor: text; overflow-wrap: anywhere;
+  font-family: var(--font-head); font-weight: 700; font-size: 40px; line-height: 1.05; text-transform: uppercase; color: var(--text);
+}
+.nd-head .title-text { font-size: 44px; }
+.title-edit {
+  flex-shrink: 0; width: 40px; height: 40px; border-radius: 12px;
+  border: 1px solid var(--line); color: var(--muted); background: transparent;
+}
+.title-edit:hover, .title-text:hover + .title-edit { color: var(--primary-soft); border-color: var(--primary); }
+.title-edit.on { color: var(--on-primary); background: var(--primary); border-color: var(--primary); }
+@media (max-width: 380px) { .title-text { font-size: 34px; } }
+
+/* v1.8 — garage bike-status segmented filter */
+.bike-status-filter button { display: inline-flex; align-items: center; justify-content: center; gap: 0; white-space: nowrap; font-size: 13px; padding: 0 2px; }
+.bike-status-filter .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; flex-shrink: 0; }
+.bike-status-filter .chip-count { margin-left: 4px; }
+@media (max-width: 400px) { .bike-status-filter .dot { display: none; } }
+
+/* v1.8 — compact filter bar (FilterSelect) */
+.fs-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+.fs-wrap { position: relative; min-width: 0; flex: 1 1 0; }
+.fs-btn {
+  width: 100%; display: flex; align-items: center; gap: 6px; height: 44px; padding: 0 12px 0 14px;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 14.5px; text-align: left;
+}
+.fs-btn:hover { border-color: var(--line-strong); }
+.fs-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(255, 107, 26, 0.3); }
+.fs-btn[aria-expanded="true"] { border-color: var(--primary); }
+.fs-btn.active { border-color: rgba(255, 107, 26, 0.6); background: rgba(255, 107, 26, 0.08); }
+.fs-btn-label { color: var(--muted); flex-shrink: 0; }
+.fs-btn-value { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-btn.active .fs-btn-value { color: var(--primary-soft); }
+.fs-btn-chev { flex-shrink: 0; color: var(--muted); transition: transform .15s; }
+.fs-btn[aria-expanded="true"] .fs-btn-chev { transform: rotate(180deg); }
+.fs-pop {
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 50; width: max(100%, 380px); max-height: 60vh; overflow-y: auto;
+  background: #1c1f23; border: 1px solid var(--line); border-radius: 14px; padding: 8px; box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5);
+}
+.fs-wrap:last-child .fs-pop { left: auto; right: 0; }
+.fs-list { display: grid; gap: 6px; }
+.fs-list.cols-1 { grid-template-columns: minmax(0, 1fr); }
+.fs-list.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fs-list.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.fs-opt {
+  display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 10px 0 12px; border-radius: 10px;
+  border: 1px solid var(--line-soft, var(--line)); background: var(--surface); color: var(--text); font-size: 14.5px; text-align: left;
+}
+.fs-opt:hover { border-color: var(--line-strong); }
+.fs-opt:focus-visible { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px rgba(255, 107, 26, 0.3); }
+.fs-opt.on { border-color: var(--primary); background: rgba(255, 107, 26, 0.1); }
+.fs-opt-label { flex: 1; min-width: 0; line-height: 1.2; font-weight: 500; }
+.fs-opt.on .fs-opt-label { font-weight: 600; }
+.fs-opt-count { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.fs-opt-check { width: 16px; display: inline-flex; color: var(--primary-soft); flex-shrink: 0; }
+.fs-sheet .modal-body { padding-bottom: calc(20px + var(--safe-b)); }
+.fs-active { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: -4px; }
+.fs-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 12px; border-radius: 999px;
+  border: 1px solid rgba(255, 107, 26, 0.55); background: rgba(255, 107, 26, 0.1); color: var(--primary-soft); font-size: 13px; font-weight: 600;
+  position: relative;
+}
+.fs-chip::after { content: ''; position: absolute; inset: -7px 0; }
+.fs-chip:hover { border-color: var(--primary); color: var(--text); }
+.fs-clear { font-size: 13px; color: var(--muted); margin-left: 4px; min-height: 30px; }
+.select-panel .segmented { background: var(--bg); }

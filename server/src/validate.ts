@@ -40,12 +40,13 @@ const FIELD_VI: Record<string, string> = {
   stockName: 'Tên đồ zin',
 };
 
-export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S> {
+/** `labels` overrides FIELD_VI for one schema (e.g. bike `soldPrice` = "Giá bán xe", part `soldPrice` = "Giá bán lại"). */
+export function parse<S extends ZodTypeAny>(schema: S, data: unknown, labels?: Record<string, string>): z.infer<S> {
   const r = schema.safeParse(data ?? {});
   if (r.success) return r.data;
   const issue = r.error.issues[0];
   const field = String(issue?.path?.[0] ?? '');
-  const label = FIELD_VI[field] ?? field;
+  const label = labels?.[field] ?? FIELD_VI[field] ?? field;
   const msg = label ? `${label} không hợp lệ` : 'Dữ liệu không hợp lệ';
   throw new ApiError(400, 'validation', msg);
 }
@@ -73,3 +74,17 @@ export const optText = (max: number) =>
 export const uuid = z.string().regex(UUID_RE);
 /** Bike style enum (API.md v1.1). Invalid → 400 "Kiểu xe không hợp lệ". */
 export const styleEnum = z.enum(STYLES);
+
+/** 'YYYY-MM-DD' (a real calendar date) | null | '' (→ null). */
+export const dateText = z
+  .string()
+  .trim()
+  .nullish()
+  .refine((v) => {
+    if (!v) return true;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+    if (!m) return false;
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3] && +m[1] >= 1950 && +m[1] <= 2200;
+  })
+  .transform((v) => (v === undefined ? undefined : v ? v : null));

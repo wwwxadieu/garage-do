@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Sql } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
 import { CATEGORIES, PART_STATUSES, parseQuickAdd } from '../quickadd/parse.js';
-import { idParam, optText, parse, trimmed } from '../validate.js';
+import { dateText, idParam, optText, parse, trimmed } from '../validate.js';
 import { toPart, type PartRow, type PhotoRow } from './serializers.js';
 import { touchNote } from './notes.js';
 import { LEGAL_RISKS, isLegalRuleKey, legalRule, suggestLegal, type LegalRisk } from '../legal/rules.js';
@@ -19,19 +19,6 @@ const link = z
 const MAX_LABOR = 1_000_000_000; // 1 tỷ VND — fits the integer column
 const STOCK_PARTS = ['kept', 'sold', 'discarded'] as const;
 
-/** 'YYYY-MM-DD' (a real calendar date) | null | '' (→ null). */
-const dateText = z
-  .string()
-  .trim()
-  .nullish()
-  .refine((v) => {
-    if (!v) return true;
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-    if (!m) return false;
-    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-    return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3] && +m[1] >= 1950 && +m[1] <= 2200;
-  })
-  .transform((v) => (v === undefined ? undefined : v ? v : null));
 const stockPart = z
   .union([z.enum(STOCK_PARTS), z.literal('')])
   .nullish()

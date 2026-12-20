@@ -320,3 +320,33 @@ Idempotent. Drops `parts_status_check` (the name Postgres gave the inline CHECK 
 - Notes list: chips Tất cả · Hàng đang về (N món) · Đã bán (N món) filter notes that contain such items; cards' progress text includes "N đang về · N đã bán"; progress bar adds a striped amber "đang về" segment and excludes sold parts.
 - StockCard and CSV: "<tên đồ zin> · thay bằng <tên món mới>" (fixes the card showing the new part's name as the stock part). CSV gains columns Ngày dự kiến về, Giá bán lại, Ngày bán, Tình trạng đồ zin; sold parts have no legal risk in the CSV.
 - Tests: `web/tests/parts.test.ts` (`npm test` in web/, Node ≥ 22.6 `--experimental-strip-types`).
+
+## v1.8 — Bike status "Đang dùng / Hàng đang về / Đã bán" (added 2026-12-20)
+Status of the **bike itself** (v1.7 part statuses unchanged). Server + web; Android frozen; additive only.
+
+### Bike gains (migration 008)
+- `status` ∈ `owned` (Đang dùng, default) | `incoming` (Hàng đang về — xe đã đặt/cọc, chưa về) | `sold` (Đã bán). Unknown → 400 "Trạng thái xe không hợp lệ".
+- `expectedAt` String? `YYYY-MM-DD` — ngày xe về (incoming). 400 "Ngày xe về không hợp lệ".
+- `soldPrice` Long? ≥ 0 — giá bán xe (VND). 400 "Giá bán xe không hợp lệ".
+- `soldAt` String? `YYYY-MM-DD` — ngày bán. 400 "Ngày bán xe không hợp lệ".
+- POST /bikes: all optional; omitted `status` → `owned` (old payloads unchanged). `expectedAt` is stored only when `status = incoming`.
+- PATCH /bikes/:id: omitted = unchanged; `null`/`""` clears. Like v1.7 parts: a PATCH setting `status` to anything but `incoming` without `expectedAt` clears `expectedAt`; `soldPrice`/`soldAt` are never cleared by a status change (only counted while sold).
+- GET /bikes order unchanged (newest first); the web sorts owned → incoming → sold.
+- A sold bike keeps its notes, parts and photos; notes can still be read, edited and added. Its parts still count in `spent`/`recovered`/`netSpent` (spending history).
+
+### GET /me/stats gains
+`bikesOwned`, `bikesIncoming`, `bikesSold` (counts per status; `bikes` keeps its meaning = all bikes) and `bikeSoldRecovered` = Σ `soldPrice` of bikes with status sold (null = 0). It is **not** subtracted from `netSpent` (which stays parts-only).
+
+### Migration 008 (`server/migrations/008_bike_status_v18.sql`)
+Idempotent. `ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'owned', expected_at date, sold_price bigint, sold_at date`; existing rows → `owned`; constraints `bikes_status_check` (3 values) and `bikes_sold_price_check` (≥ 0).
+
+### Compatibility
+Old clients (Android v1.0) never send `status`: create → owned, patch leaves it. They receive the 4 extra Bike fields and the extra stats fields (ignored by a lenient JSON parser). They do not know a bike is sold/incoming; `bikes` in stats still counts every bike.
+
+### Web
+- Garage card: badge next to the style tag — "Hàng đang về · Về dd/mm" (or "Về hôm nay", orange "Trễ N ngày"), "Đã bán · Bán dd/mm · 38tr" with the card dimmed; no badge for Đang dùng. Sidebar shows the status in the meta line, sold dimmed.
+- Bike menu "Trạng thái xe…" → sheet with 3-option segmented control, Ngày xe về / Giá bán + Ngày bán (defaults today). AddBike: "Tình trạng xe" Đang dùng · Xe đang về (+ ngày xe về).
+- Order owned → incoming → sold; a segmented filter "Tất cả · Đang dùng · Đang về · Đã bán" with counts appears only when ≥ 1 bike is not owned. Stats tile "Xe" = owned + incoming.
+- A sold bike's notes: hint "Xe đã bán — ghi chú cũ vẫn được giữ…" in the garage, tag "Xe đã bán" next to the bike name in note detail.
+- Also in v1.8 (web only): catalog/model images use `object-fit: contain` (garage card 16:10, max 176 px; catalog thumbs; AddBike hero) so product shots are never cropped; note title shows as text + pencil ("Đổi tên ghi chú"), tap to rename inline (Enter/blur save immediately, Esc cancels, autosave kept); AddBike catalog filters are two dropdown buttons "Kiểu xe: … ▾" / "Hãng: … ▾" (bottom sheet on phones, popover ≥ 768 px, grid with counts + check, arrow-key navigation) plus removable active-filter chips and "Xoá lọc".
+- Tests: `web/tests/bikes.test.ts`, `server/src/routes/bikes.v18.test.ts`.

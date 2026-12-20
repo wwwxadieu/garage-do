@@ -17,6 +17,11 @@ export interface Stats {
   /** v1.7: Σ giá bán lại of sold parts; netSpent = spent − recovered. */
   recovered?: number;
   netSpent?: number;
+  /** v1.8: bikes by status (`bikes` = all of them); Σ giá bán of sold bikes (not part of netSpent). */
+  bikesOwned?: number;
+  bikesIncoming?: number;
+  bikesSold?: number;
+  bikeSoldRecovered?: number;
 }
 
 export interface CatalogStatus {
@@ -81,9 +86,19 @@ export interface Bike {
   modelImageCredit?: string | null;
   modelImageUploadedByMe?: boolean;
   noteCount: number;
+  /** v1.8: status of the bike itself (older servers: missing → owned). */
+  status?: BikeStatus;
+  /** incoming: ngày xe về (YYYY-MM-DD). */
+  expectedAt?: string | null;
+  /** sold: giá bán (VND) / ngày bán. */
+  soldPrice?: number | null;
+  soldAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
+
+/** v1.8: Đang dùng · Hàng đang về · Đã bán. */
+export type BikeStatus = 'owned' | 'incoming' | 'sold';
 
 export type NoteStatus = 'planning' | 'in_progress' | 'done';
 /** v1.7 order: planned → ordered (Hàng đang về) → bought → installed → sold (Đã bán). */
@@ -224,4 +239,8 @@ export interface BikeInput {
   color?: string | null;
   nickname?: string | null;
   style?: BikeStyle;
+  status?: BikeStatus;
+  expectedAt?: string | null;
+  soldPrice?: number | null;
+  soldAt?: string | null;
 }

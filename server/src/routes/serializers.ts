@@ -32,6 +32,10 @@ export interface BikeRow {
   model_image_credit?: string | null;
   model_image_by_me?: boolean | null;
   note_count: number;
+  status?: string | null;
+  expected_at?: string | null;
+  sold_price?: number | null;
+  sold_at?: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -52,6 +56,11 @@ export const toBike = (r: BikeRow) => ({
   modelImageCredit: r.model_image_credit ?? null,
   modelImageUploadedByMe: Boolean(r.model_image_by_me),
   noteCount: Number(r.note_count ?? 0),
+  // v1.8: status of the bike itself (owned | incoming | sold).
+  status: r.status ?? 'owned',
+  expectedAt: r.expected_at ?? null,
+  soldPrice: r.sold_price == null ? null : Number(r.sold_price),
+  soldAt: r.sold_at ?? null,
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),
 });

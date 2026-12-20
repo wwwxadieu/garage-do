@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api, errMsg } from './api';
 import { FEATURES } from './features';
 import { STYLES, styleOf } from './format';
-import type { Bike, BikeStyle, Stats } from './types';
+import { bikeStatusOf, countBikeStatuses, sortBikesByStatus } from './bikes';
+import type { Bike, BikeStatus, BikeStyle, Stats } from './types';
 
 const SEL_KEY = 'garagedo.bike';
 
@@ -22,7 +23,14 @@ interface GarageCtx {
   setStyleFilter: (s: BikeStyle | null) => void;
   /** Styles the user actually has, in enum order, with bike counts. */
   ownedStyles: { key: BikeStyle; label: string; count: number }[];
-  /** Bikes matching the style filter. */
+  /** v1.8: bike-status filter (null = all); only applies while the user has ≥ 1 non-owned bike. */
+  statusFilter: BikeStatus | null;
+  setStatusFilter: (s: BikeStatus | null) => void;
+  /** Bike counts per status (inside the style filter). */
+  statusCounts: Record<BikeStatus, number>;
+  /** True when at least one bike is incoming or sold (→ show the status filter row). */
+  hasStatusFilter: boolean;
+  /** Bikes matching the style + status filters, ordered owned → incoming → sold. */
   visibleBikes: Bike[] | null;
 }
 
@@ -35,6 +43,7 @@ export function GarageProvider({ children }: { children: ReactNode }) {
   const [selected, setSelected] = useState<string | null>(() => localStorage.getItem(SEL_KEY));
   const [notesVersion, setNotesVersion] = useState(0);
   const [rawFilter, setStyleFilter] = useState<BikeStyle | null>(null);
+  const [rawStatus, setStatusFilter] = useState<BikeStatus | null>(null);
 
   const selectBike = useCallback((id: string) => {
     setSelected(id);
@@ -77,10 +86,19 @@ export function GarageProvider({ children }: { children: ReactNode }) {
   // A filter only applies while the user still has 2+ styles and one of them is the filtered style.
   const styleFilter = FEATURES.garageStyleFilter && ownedStyles.length > 1 && ownedStyles.some((s) => s.key === rawFilter) ? rawFilter : null;
 
-  const visibleBikes = useMemo(
+  const styledBikes = useMemo(
     () => (bikes && styleFilter ? bikes.filter((b) => styleOf(b.style) === styleFilter) : bikes),
     [bikes, styleFilter],
   );
+  const statusCounts = useMemo(() => countBikeStatuses(styledBikes ?? []), [styledBikes]);
+  const hasStatusFilter = useMemo(() => !!bikes?.some((b) => bikeStatusOf(b.status) !== 'owned'), [bikes]);
+  // The status filter only applies while the row is shown and the filtered status still has bikes.
+  const statusFilter = hasStatusFilter && rawStatus && statusCounts[rawStatus] > 0 ? rawStatus : null;
+  const visibleBikes = useMemo(() => {
+    if (!styledBikes) return styledBikes;
+    const list = statusFilter ? styledBikes.filter((b) => bikeStatusOf(b.status) === statusFilter) : styledBikes;
+    return sortBikesByStatus(list);
+  }, [styledBikes, statusFilter]);
 
   // Keep the selection valid (and inside the filtered set).
   const selectedBikeId = useMemo(() => {
@@ -92,8 +110,10 @@ export function GarageProvider({ children }: { children: ReactNode }) {
     () => ({
       bikes, bikesError, stats, selectedBikeId, selectBike, reloadBikes, reloadStats, notesVersion, bumpNotes,
       styleFilter, setStyleFilter, ownedStyles, visibleBikes,
+      statusFilter, setStatusFilter, statusCounts, hasStatusFilter,
     }),
-    [bikes, bikesError, stats, selectedBikeId, selectBike, reloadBikes, reloadStats, notesVersion, bumpNotes, styleFilter, ownedStyles, visibleBikes],
+    [bikes, bikesError, stats, selectedBikeId, selectBike, reloadBikes, reloadStats, notesVersion, bumpNotes, styleFilter, ownedStyles, visibleBikes,
+      statusFilter, statusCounts, hasStatusFilter],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

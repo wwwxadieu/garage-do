@@ -2,11 +2,29 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import type { Sql } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { idParam, optText, parse, styleEnum, trimmed, uuid } from '../validate.js';
+import { dateText, idParam, optText, parse, styleEnum, trimmed, uuid } from '../validate.js';
 import { toBike, type BikeRow } from './serializers.js';
 
 const year = z.number().int().min(1950).max(2100);
-const BikeCreate = z.object({
+const MAX_PRICE = 100_000_000_000; // 100 tỷ VND — sanity cap (same as parts)
+
+/** v1.8: status of the bike itself. */
+export const BIKE_STATUSES = ['owned', 'incoming', 'sold'] as const;
+/** v1.8 fields shared by create and patch (all optional; omitted = default on create / unchanged on patch). */
+const v18 = {
+  expectedAt: dateText,
+  soldPrice: z.number().int().min(0).max(MAX_PRICE).nullish().transform((v) => (v === undefined ? undefined : v ?? null)),
+  soldAt: dateText,
+};
+/** Bike-specific labels for validation messages ("Trạng thái xe không hợp lệ", …). */
+export const BIKE_LABELS: Record<string, string> = {
+  status: 'Trạng thái xe',
+  expectedAt: 'Ngày xe về',
+  soldPrice: 'Giá bán xe',
+  soldAt: 'Ngày bán xe',
+};
+
+export const BikeCreate = z.object({
   brandName: trimmed(1, 60),
   modelName: trimmed(1, 80),
   modelId: uuid.nullish(),
@@ -14,8 +32,10 @@ const BikeCreate = z.object({
   color: optText(40),
   nickname: optText(40),
   style: styleEnum.optional(),
+  status: z.enum(BIKE_STATUSES).default('owned'),
+  ...v18,
 });
-const BikePatch = z.object({
+export const BikePatch = z.object({
   brandName: trimmed(1, 60).optional(),
   modelName: trimmed(1, 80).optional(),
   modelId: uuid.nullish(),
@@ -23,6 +43,8 @@ const BikePatch = z.object({
   color: optText(40),
   nickname: optText(40),
   style: styleEnum.optional(),
+  status: z.enum(BIKE_STATUSES).optional(),
+  ...v18,
 });
 const BikesQuery = z.object({ style: styleEnum.optional() });
 
@@ -61,21 +83,23 @@ export const bikeRoutes: FastifyPluginAsync<{ sql: Sql }> = async (app, { sql })
   });
 
   app.post('/bikes', async (req, reply) => {
-    const b = parse(BikeCreate, req.body);
+    const b = parse(BikeCreate, req.body, BIKE_LABELS);
     const modelStyle = await assertModel(sql, b.modelId);
     // No explicit style: copy the catalog model's; manual bikes → 'other'.
     const style = b.style ?? modelStyle ?? 'other';
     const [row] = await sql<{ id: string }[]>`
-      INSERT INTO bikes (owner_id, brand_name, model_name, model_id, year, color, nickname, style)
+      INSERT INTO bikes (owner_id, brand_name, model_name, model_id, year, color, nickname, style,
+                         status, expected_at, sold_price, sold_at)
       VALUES (${req.userId}, ${b.brandName}, ${b.modelName}, ${b.modelId ?? null}, ${b.year ?? null},
-              ${b.color ?? null}, ${b.nickname ?? null}, ${style})
+              ${b.color ?? null}, ${b.nickname ?? null}, ${style},
+              ${b.status}, ${b.status === 'incoming' ? (b.expectedAt ?? null) : null}, ${b.soldPrice ?? null}, ${b.soldAt ?? null})
       RETURNING id`;
     return reply.status(201).send(toBike((await getBike(sql, req.userId, row.id))!));
   });
 
   app.patch('/bikes/:id', async (req) => {
     const id = idParam(req.params);
-    const b = parse(BikePatch, req.body);
+    const b = parse(BikePatch, req.body, BIKE_LABELS);
     const current = await getBike(sql, req.userId, id);
     if (!current) throw notFound('Không tìm thấy xe');
     const modelStyle = await assertModel(sql, b.modelId);
@@ -86,6 +110,12 @@ export const bikeRoutes: FastifyPluginAsync<{ sql: Sql }> = async (app, { sql })
     if (b.year !== undefined) set.year = b.year;
     if (b.color !== undefined) set.color = b.color;
     if (b.nickname !== undefined) set.nickname = b.nickname;
+    if (b.status !== undefined) set.status = b.status;
+    if (b.expectedAt !== undefined) set.expected_at = b.expectedAt;
+    if (b.soldPrice !== undefined) set.sold_price = b.soldPrice;
+    if (b.soldAt !== undefined) set.sold_at = b.soldAt;
+    // v1.8 (like v1.7 parts): leaving "Hàng đang về" drops the stale arrival date unless one is sent explicitly.
+    if (b.status !== undefined && b.status !== 'incoming' && b.expectedAt === undefined) set.expected_at = null;
     if (b.style !== undefined) set.style = b.style;
     // Switching to another catalog model without an explicit style → take the new model's style.
     else if (modelStyle && b.modelId !== current.model_id) set.style = modelStyle;

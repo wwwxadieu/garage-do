@@ -3,15 +3,16 @@ import { useNavigate } from 'react-router-dom';
 import { api, errMsg } from '../lib/api';
 import { useGarage } from '../lib/garage';
 import { relative, STYLES } from '../lib/format';
-import type { BikeModel, BikeStyle, Brand, CatalogStatus, StyleCount } from '../lib/types';
+import type { BikeModel, BikeStatus, BikeStyle, Brand, CatalogStatus, StyleCount } from '../lib/types';
+import { BikeStatusFields, toStatusPatch } from '../components/BikeStatus';
 import { IconBack, IconBike, IconCamera, IconGlobe, IconRefresh, IconSearch } from '../components/Icons';
 import { MemberCredit, SampleThumbButton, UploadBar, modelHasImage, useModelImage } from '../components/ModelImage';
 import { ExtImage, StyleChips, StyleTag } from '../components/BikeStyle';
+import { ActiveFilters, FilterSelect } from '../components/FilterSelect';
 import { useToast } from '../components/Toast';
 import { EmptyBox, ErrorBox, Spinner } from '../components/ui';
 
 const THIS_YEAR = new Date().getFullYear();
-const BRAND_PREVIEW = 12;
 
 function yearOptions(years: string | null | undefined): number[] {
   let from = THIS_YEAR - 30;
@@ -34,7 +35,6 @@ export default function AddBikePage() {
   const [status, setStatus] = useState<CatalogStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [brands, setBrands] = useState<Brand[] | null>(null);
-  const [showAllBrands, setShowAllBrands] = useState(false);
   const [brandId, setBrandId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [styles, setStyles] = useState<StyleCount[] | null>(null);
@@ -49,6 +49,9 @@ export default function AddBikePage() {
   const [year, setYear] = useState<string>('');
   const [color, setColor] = useState('');
   const [nickname, setNickname] = useState('');
+  // v1.8: "Xe đang về" when adding (default Đang dùng); "Đã bán" is set later from the garage menu.
+  const [bikeStatus, setBikeStatus] = useState<BikeStatus>('owned');
+  const [expectedAt, setExpectedAt] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -127,7 +130,6 @@ export default function AddBikePage() {
   const styleOptions = (styles ?? [])
     .filter((x) => x.count > 0 || x.key === style)
     .map((x) => ({ key: x.key, label: STYLES.find((d) => d.key === x.key)?.label ?? x.label, count: x.count }));
-  const visibleBrands = brands ? (showAllBrands ? brands : brands.slice(0, BRAND_PREVIEW)) : [];
   const hasSelection = manual || !!selected;
   const selName = manual ? `${mBrand} ${mModel}`.trim() : selected ? `${selected.brandName} ${selected.name}` : '';
 
@@ -137,6 +139,11 @@ export default function AddBikePage() {
     const modelName = manual ? mModel.trim() : selected?.name ?? '';
     if (!brandName || !modelName) {
       setFormError(manual ? 'Nhập hãng và tên xe.' : 'Chọn một model trong danh sách hoặc nhập tay.');
+      return;
+    }
+    const st = toStatusPatch(bikeStatus, expectedAt, '', '');
+    if (typeof st === 'string') {
+      setFormError(st);
       return;
     }
     setSaving(true);
@@ -149,11 +156,12 @@ export default function AddBikePage() {
         color: color.trim() || null,
         nickname: nickname.trim() || null,
         ...(manual ? { style: mStyle } : {}),
+        ...(st.status === 'incoming' ? { status: 'incoming' as const, expectedAt: st.expectedAt } : {}),
       });
       await reloadBikes();
       reloadStats();
       selectBike(b.id);
-      toast(`Đã thêm ${brandName} ${modelName} vào garage`);
+      toast(`Đã thêm ${brandName} ${modelName} vào garage${st.status === 'incoming' ? ' · xe đang về' : ''}`);
       navigate('/');
     } catch (e) {
       setFormError(errMsg(e));
@@ -190,23 +198,32 @@ export default function AddBikePage() {
         </button>
       </div>
 
-      {styleOptions.length > 0 && (
-        <StyleChips className="scroll-chips" options={styleOptions} value={style} onChange={setStyle} label="Lọc theo kiểu xe" />
-      )}
-
-      <div className="chips" role="group" aria-label="Lọc theo hãng">
-        <button type="button" className={`chip${brandId === null ? ' on' : ''}`} aria-pressed={brandId === null} onClick={() => setBrandId(null)}>Tất cả</button>
-        {visibleBrands.map((b) => (
-          <button key={b.id} type="button" className={`chip${brandId === b.id ? ' on' : ''}`} aria-pressed={brandId === b.id} onClick={() => setBrandId(b.id)}>
-            {b.name}
-          </button>
-        ))}
-        {brands && brands.length > BRAND_PREVIEW && (
-          <button type="button" className="chip dashed" onClick={() => setShowAllBrands((s) => !s)} aria-expanded={showAllBrands}>
-            {showAllBrands ? 'Thu gọn' : `+${brands.length - BRAND_PREVIEW} hãng`}
-          </button>
-        )}
+      {/* v1.8: compact filter bar (was two wrapping rows of chips) */}
+      <div className="fs-bar" role="group" aria-label="Bộ lọc model">
+        <FilterSelect
+          label="Kiểu xe"
+          options={styleOptions}
+          value={style}
+          onChange={setStyle}
+          allCount={styles ? styles.reduce((a, x) => a + x.count, 0) : undefined}
+        />
+        <FilterSelect
+          label="Hãng"
+          options={(brands ?? []).map((b) => ({ key: b.id, label: b.name }))}
+          value={brandId}
+          onChange={setBrandId}
+        />
       </div>
+      <ActiveFilters
+        items={[
+          ...(style ? [{ key: 'style', label: styleOptions.find((o) => o.key === style)?.label ?? 'Kiểu xe', onRemove: () => setStyle(null) }] : []),
+          ...(brandId ? [{ key: 'brand', label: brands?.find((b) => b.id === brandId)?.name ?? 'Hãng', onRemove: () => setBrandId(null) }] : []),
+        ]}
+        onClearAll={() => {
+          setStyle(null);
+          setBrandId(null);
+        }}
+      />
 
       <div className="model-list" role="list">
         {modelsError && <ErrorBox message={modelsError} onRetry={() => setTick((t) => t + 1)} />}
@@ -361,6 +378,21 @@ export default function AddBikePage() {
             Tên gọi riêng (tuỳ chọn)
             <input type="text" className="dark-input" value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="VD: Bé Xanh" maxLength={40} />
           </label>
+          <fieldset className="field-set add-status">
+            <legend>Tình trạng xe</legend>
+            <BikeStatusFields
+              status={bikeStatus}
+              expectedAt={expectedAt}
+              soldPrice=""
+              soldAt=""
+              options={['owned', 'incoming']}
+              labels={{ owned: 'Đang dùng', incoming: 'Xe đang về', sold: 'Đã bán' }}
+              onStatus={setBikeStatus}
+              onExpectedAt={setExpectedAt}
+              onSoldPrice={() => undefined}
+              onSoldAt={() => undefined}
+            />
+          </fieldset>
         </section>
       )}
 

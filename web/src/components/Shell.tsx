@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { useAuth } from '../lib/auth';
 import { useGarage } from '../lib/garage';
 import { bikeLabel, styleLabel } from '../lib/format';
+import { BIKE_STATUS_LABEL, bikeStatusOf } from '../lib/bikes';
 import { IconBike, IconHome, IconUser, IconWrench, LogoMark } from './Icons';
 import { Avatar } from './ui';
 import { StyleChips } from './BikeStyle';
@@ -47,7 +48,7 @@ export function Shell() {
               <button
                 key={b.id}
                 type="button"
-                className={`side-bike${active ? ' active' : ''}`}
+                className={`side-bike${active ? ' active' : ''}${bikeStatusOf(b.status) === 'sold' ? ' is-sold' : ''}`}
                 aria-pressed={active}
                 onClick={() => {
                   selectBike(b.id);
@@ -56,7 +57,7 @@ export function Shell() {
               >
                 <span className="side-bike-name">{b.nickname || bikeLabel(b)}</span>
                 <span className="muted small">
-                  {[styleLabel(b.style), b.nickname ? bikeLabel(b) : null, b.year, `${b.noteCount} ghi chú`].filter(Boolean).join(' · ')}
+                  {[bikeStatusOf(b.status) !== 'owned' ? BIKE_STATUS_LABEL[bikeStatusOf(b.status)] : null, styleLabel(b.style), b.nickname ? bikeLabel(b) : null, b.year, `${b.noteCount} ghi chú`].filter(Boolean).join(' · ')}
                 </span>
               </button>
             );
